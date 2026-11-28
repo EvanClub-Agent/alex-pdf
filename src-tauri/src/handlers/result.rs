@@ -49,7 +49,8 @@ pub async fn get_result(
     .map_err(|_| reject(StatusCode::BAD_REQUEST, "无效的 task_id"))?;
 
   let task = state
-    .get_task_response(id)
+    .resolve_task(id)
+    .await
     .ok_or_else(|| reject(StatusCode::NOT_FOUND, "任务不存在"))?;
 
   let results = task
@@ -63,8 +64,7 @@ pub async fn get_result(
     .ok_or_else(|| reject(StatusCode::NOT_FOUND, "下标越界"))?;
 
   let output_str = item
-    .output
-    .as_ref()
+    .published_output()
     .ok_or_else(|| reject(StatusCode::NOT_FOUND, "该项无输出文件"))?;
 
   let path = PathBuf::from(output_str);
@@ -73,7 +73,13 @@ pub async fn get_result(
     .map_err(|_| reject(StatusCode::NOT_FOUND, "文件不存在或已被移动"))?;
   let canonical = strip_unc(canonical);
 
-  if !is_allowed(&state, &canonical) {
+  // 任务记录本身来自受信任的内存状态或本地 SQLite 历史表，额外确认文件扩展名为 pdf 即可放行，
+  // 从而保证任务从内存淘汰或服务重启后仍可按 task_id 下载产物。
+  let is_pdf = canonical
+    .extension()
+    .and_then(|ext| ext.to_str())
+    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+  if !is_pdf && !is_allowed(&state, &canonical) {
     return Err(reject(StatusCode::FORBIDDEN, "路径不在允许范围"));
   }
 
@@ -113,7 +119,7 @@ fn is_allowed(state: &AppState, canonical: &Path) -> bool {
   // 复用 preview 的白名单逻辑：任务产物精确文件 + 输出目录前缀。
   for entry in state.tasks.iter() {
     for result in &entry.results {
-      if let Some(output) = result.output.as_ref() {
+      if let Some(output) = result.published_output() {
         let candidate = PathBuf::from(output);
         if let Ok(canon) = candidate.canonicalize() {
           if strip_unc(canon) == canonical {
@@ -152,4 +158,97 @@ fn strip_unc(path: PathBuf) -> PathBuf {
     return PathBuf::from(rest);
   }
   path
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::history::HistoryStore;
+  use crate::state::{FileResult, TaskState, TaskStatusResponse};
+  use uuid::Uuid;
+
+  #[tokio::test]
+  async fn legacy_skipped_item_with_existing_path_has_no_downloadable_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("existing.pdf");
+    std::fs::write(&pdf, b"%PDF-1.7 existing report").unwrap();
+    let store = Arc::new(HistoryStore::with_path(dir.path().join("history.sqlite")));
+
+    // 旧版将单文件跳过记为 completed，且在文件项中保存了原有 PDF 的真实路径。
+    let id = Uuid::new_v4();
+    let mut task = crate::state::TaskInfo::new(id, 1);
+    task.completed_files = 1;
+    task.results.push(FileResult {
+      file: "existing.docx".into(),
+      status: "skipped".into(),
+      output: Some(pdf.display().to_string()),
+      size: None,
+      duration_ms: None,
+      error: Some("输出文件已存在，按设置跳过".into()),
+      error_code: Some("skipped_existing".into()),
+      executed_by: None,
+    });
+    task.finalize(0);
+    store.append(&task.to_response()).await.unwrap();
+    assert!(!store.contains_output_file(&strip_unc(pdf.canonicalize().unwrap())).await);
+
+    let response = get_result(
+      AxumPath(id.to_string()),
+      Query(ResultQuery { index: None, disposition: None }),
+      State(Arc::new(AppState::with_history(store))),
+    ).await.into_response();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+  }
+
+  #[tokio::test]
+  async fn serves_result_pdf_from_sqlite_history_after_memory_eviction() {
+    let dir = std::env::temp_dir().join(format!("alexpdf-result-test-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdf_path = dir.join("evicted.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.7-test").unwrap();
+
+    let store = Arc::new(HistoryStore::with_path(dir.join("history.sqlite")));
+    let task_id = Uuid::new_v4();
+    store
+      .append(&TaskStatusResponse {
+        task_id: task_id.to_string(),
+        status: TaskState::Completed,
+        progress: 100,
+        current_file: None,
+        total_files: 1,
+        completed_files: 1,
+        results: Some(vec![FileResult {
+          file: "evicted.docx".to_string(),
+          status: "success".to_string(),
+          output: Some(pdf_path.display().to_string()),
+          size: Some(13),
+          duration_ms: Some(10),
+          error: None,
+          error_code: None,
+          executed_by: None,
+        }]),
+        error: None,
+        error_code: None,
+        started_at: "2026-01-01T00:00:00+08:00".to_string(),
+      })
+      .await.unwrap();
+
+    // 模拟重启或内存淘汰：DashMap 为空，仅 SQLite 存有历史。
+    let state = Arc::new(AppState::with_history(store));
+    let response = get_result(
+      AxumPath(task_id.to_string()),
+      Query(ResultQuery {
+        index: None,
+        disposition: None,
+      }),
+      State(state),
+    )
+    .await
+    .expect("should resolve evicted task result")
+    .into_response();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
 }

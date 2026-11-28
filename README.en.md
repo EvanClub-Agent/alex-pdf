@@ -91,8 +91,11 @@ POST /api/convert
 ```bash
 curl -X POST http://127.0.0.1:24568/api/convert \
   -F "file=@C:\\test\\document.docx" \
-  -F "output_name=output.pdf"
+  -F "output_name=output.pdf" \
+  -F "output_folder=C:\\output"
 ```
+
+With the **Skip** collision policy, single uploads and URL conversions return HTTP 409 with a JSON body when the target PDF already exists, including for `response=file`. The body contains `success=false`, `error_code="skipped_existing"` and `output_file=null`. For async requests, poll the task ID. The final task status is `failed` and the file status is `skipped`.
 
 ### 4) Batch Convert
 
@@ -122,7 +125,8 @@ GET /api/status/{task_id}
 
 ## Notes & Limits
 
-- Localhost only (`127.0.0.1`)
+- The control API listens on `127.0.0.1:24568`. Conversion runs locally by default. After upgrading from the earlier routing protocol, enable outbound routing once to confirm your preference. Enabling automatic routing allows source documents to be sent to LAN peers. Turning off parallel batches still allows sequential delegation.
+- Enabling compute sharing starts a peer service on TCP port 24569 after the capability check. A cluster password authenticates peers. Documents travel over HTTP. Password-protected peers need compatible versions of the mutual authentication protocol.
 - Only `.doc/.docx/.xls/.xlsx`
 - Batch conversion does not allow mixed Word/Excel types
 - Default file size limit: 50MB

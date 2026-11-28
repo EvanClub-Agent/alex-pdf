@@ -37,6 +37,7 @@ import { AppIcon } from "./components/AppIcon";
 import { LogPanel } from "./components/LogPanel";
 import { ModalDialog } from "./components/ModalDialog";
 import { NavigationRail, type ComposerMode, type NavKey } from "./components/NavigationRail";
+import { ClusterView } from "./components/ClusterView";
 import { ProgressBar } from "./components/ProgressBar";
 import { StatusBar } from "./components/StatusBar";
 import { useConversion } from "./hooks/useConversion";
@@ -50,6 +51,7 @@ import {
   convertFromUrl,
   exitApplication,
   getApiToken,
+  getClusterStatus,
   getDesktopSettings,
   getDiagnostics,
   getEngineVersion,
@@ -77,6 +79,7 @@ import {
 } from "./services/api";
 import type {
   CheckWpsResponse,
+  ClusterStatusResponse,
   DesktopSettingsResponse,
   Engine,
   HealthResponse,
@@ -478,6 +481,30 @@ function App() {
     }
   }, [activeNav, refreshHistory]);
 
+  const [clusterStatus, setClusterStatus] = useState<ClusterStatusResponse | null>(null);
+  const [clusterLoading, setClusterLoading] = useState(false);
+
+  const refreshCluster = useCallback(async () => {
+    setClusterLoading(true);
+    try {
+      const next = await getClusterStatus();
+      setClusterStatus(next);
+    } catch {
+      /* ignore transient offline */
+    } finally {
+      setClusterLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCluster();
+    const intervalMs = activeNav === "cluster" ? 2500 : 6000;
+    const timer = setInterval(() => {
+      void refreshCluster();
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [activeNav, refreshCluster]);
+
   const refreshDiagnostics = useCallback(async () => {
     setDiagnosticsLoading(true);
     setDiagnosticsError(null);
@@ -842,10 +869,10 @@ function App() {
           row.file === fileName
             ? {
                 ...row,
-                status: result.success ? "success" : "failed",
+                status: result.success ? "success" : result.error_code === "skipped_existing" ? "skipped" : "failed",
                 output: result.output_file ?? null,
                 error: result.error ?? null,
-                error_code: null
+                error_code: result.error_code
               }
             : row
         );
@@ -1125,7 +1152,9 @@ function App() {
             <section className="gemini-hero" aria-label="欢迎">
               <h1 className="gemini-hero-greeting">你好，准备好转换文档了吗？</h1>
               <p className="gemini-hero-subtitle">
-                纯本地 WPS / Office 内核驱动，文档不出本机，即刻生成高保真 PDF
+                {clusterStatus?.auto_route_enabled
+                  ? "已开启局域网转换，源文档可发送至协同设备"
+                  : clusterStatus ? "使用本机 WPS / Office 转换，文档留在本机" : "将 Word 和 Excel 文档转换为 PDF"}
               </p>
             </section>
 
@@ -2380,6 +2409,8 @@ function App() {
         recentTasks={historyTasks}
         serverOk={!!health?.status}
         port={SERVER_PORT}
+        onlinePeersCount={clusterStatus?.peers.filter((p) => p.online).length ?? 0}
+        sharingActive={clusterStatus?.sharing_active ?? false}
       />
 
       <div className="gemini-main">
@@ -2440,7 +2471,14 @@ function App() {
         </header>
 
         <main className="canvas-scroll">
-          {activeNav === "history"
+          {activeNav === "cluster" ? (
+            <ClusterView
+              cluster={clusterStatus}
+              loading={clusterLoading}
+              onRefresh={refreshCluster}
+              onClusterUpdated={setClusterStatus}
+            />
+          ) : activeNav === "history"
             ? renderHistoryView()
             : activeNav === "diagnostics"
             ? renderDiagnosticsView()

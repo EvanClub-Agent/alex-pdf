@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::cluster::types::ClusterConfig;
 use crate::wps_com::types::Engine;
 
 /// 输出 PDF 与已有同名文件冲突时的处理策略。
@@ -47,6 +48,7 @@ pub struct DesktopSettings {
   pub api_token: Option<String>,
   pub output_collision_strategy: CollisionStrategy,
   pub watch_folders: Vec<WatchFolder>,
+  pub cluster: ClusterConfig,
 }
 
 impl Default for DesktopSettings {
@@ -59,39 +61,13 @@ impl Default for DesktopSettings {
       api_token: None,
       output_collision_strategy: CollisionStrategy::AutoNumber,
       watch_folders: Vec::new(),
+      cluster: ClusterConfig::default(),
     }
   }
 }
 
 pub fn read_collision_strategy() -> CollisionStrategy {
   read_desktop_settings().output_collision_strategy
-}
-
-/// 解决输出冲突：根据策略给出最终目标路径，或返回 None 表示跳过。
-pub fn resolve_output_path(target: &std::path::Path, strategy: CollisionStrategy) -> Option<PathBuf> {
-  if !target.exists() {
-    return Some(target.to_path_buf());
-  }
-  match strategy {
-    CollisionStrategy::Overwrite => Some(target.to_path_buf()),
-    CollisionStrategy::Skip => None,
-    CollisionStrategy::AutoNumber => {
-      let stem = target
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("output");
-      let ext = target.extension().and_then(|s| s.to_str()).unwrap_or("pdf");
-      let parent = target.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-      for n in 1..1000 {
-        let candidate = parent.join(format!("{}_{}.{}", stem, n, ext));
-        if !candidate.exists() {
-          return Some(candidate);
-        }
-      }
-      // 极端情况兜底：仍返回 target，让上层走 overwrite 行为。
-      Some(target.to_path_buf())
-    }
-  }
 }
 
 pub fn generate_api_token() -> String {

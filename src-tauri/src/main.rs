@@ -10,6 +10,14 @@ use alexpdf::state::AppState;
 use alexpdf::watcher;
 
 fn main() {
+  #[cfg(windows)]
+  if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--alexpdf-com-worker")) {
+    if let Err(err) = alexpdf::wps_com::run_worker() {
+      eprintln!("COM worker: {}", err);
+      std::process::exit(1);
+    }
+    return;
+  }
   tracing_subscriber::fmt()
     .with_max_level(tracing::Level::INFO)
     .init();
@@ -24,6 +32,10 @@ fn main() {
         if let Err(err) = http_server::run(state).await {
           error!("HTTP server error: {}", err);
         }
+      });
+      let cluster_state = app_state.cluster.clone();
+      tauri::async_runtime::spawn(async move {
+        cluster_state.start_background_services(true).await;
       });
       let watcher_state = app_state.clone();
       tauri::async_runtime::spawn(async move {

@@ -249,6 +249,9 @@ fn toggle_main_window_impl<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
 }
 
 fn exit_application_impl<R: Runtime>(app: &AppHandle<R>) {
+  if let Some(state) = app.try_state::< std::sync::Arc<crate::state::AppState> >() {
+    state.cluster.announce_graceful_leave_sync();
+  }
   app.exit(0);
 }
 

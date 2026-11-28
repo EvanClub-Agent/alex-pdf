@@ -1,21 +1,22 @@
 //! 监听文件夹自动转换。
 //!
 //! 周期 (默认 5s) 扫描 settings 中的 watch_folders；对每个支持的源文件做"稳定性判定"——
-//! 连续两次扫描 mtime + size 完全一致才视为写入完成，避免边写边转。稳定后异步触发一次
-//! wps_com::convert_to_pdf，结果按桌面任务状态机走（state.tasks + history）。
+//! 连续两次扫描 mtime + size 完全一致才视为写入完成，避免边写边转。稳定后异步入队，
+//! 统一复用全局 `Semaphore(1)`、单文件超时熔断与 `KillTracker` 子进程回收。
 //!
 //! 不引入 notify crate；轮询足以覆盖小型批处理场景，避免跨平台 inotify / kqueue 适配工作。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tracing::{info, warn};
+use tracing::warn;
 
+use crate::cluster::types::LocalIngressJob;
 use crate::settings::{self, WatchFolder};
 use crate::state::{AppState, FileResult, TaskState};
-use crate::wps_com;
 use crate::wps_com::types::DocumentKind;
 
 const POLL_INTERVAL_SECS: u64 = 5;
@@ -30,14 +31,43 @@ struct Tracked {
   processed: bool,
 }
 
+/// 更新单个候选文件的稳定性状态，返回本次扫描是否达到可触发转换条件。
+fn advance_tracked_state(
+  entry_state: &mut Tracked,
+  size: u64,
+  mtime_unix_ms: i128,
+  now: Instant,
+  stable_window: Duration,
+) -> bool {
+  if entry_state.size != size || entry_state.mtime_unix_ms != mtime_unix_ms {
+    // 文件仍在被写入，或原文件已被新内容替换：重置稳定计时与已处理标记。
+    entry_state.size = size;
+    entry_state.mtime_unix_ms = mtime_unix_ms;
+    entry_state.stable_since = None;
+    entry_state.processed = false;
+    return false;
+  }
+  if entry_state.processed {
+    return false;
+  }
+  let stable_since = entry_state.stable_since.get_or_insert(now);
+  if now.duration_since(*stable_since) < stable_window {
+    return false;
+  }
+  entry_state.processed = true;
+  true
+}
+
 pub async fn run(state: Arc<AppState>) {
   let mut tracked: HashMap<PathBuf, Tracked> = HashMap::new();
   let mut tick = tokio::time::interval(Duration::from_secs(POLL_INTERVAL_SECS));
   loop {
     tick.tick().await;
+    // 清理已被移走或删除的路径，避免常驻泄漏并允许重新放入同名文件触发转换。
+    tracked.retain(|path, _| path.exists());
+
     let folders = settings::read_desktop_settings().watch_folders;
     if folders.is_empty() {
-      // 配置清空后保留 tracked 缓存即可，不会泄漏；下次扫到也不会处理已 processed 的项。
       continue;
     }
     for folder in folders {
@@ -60,6 +90,7 @@ async fn scan_folder(
   let dst = PathBuf::from(&folder.dst);
   std::fs::create_dir_all(&dst)?;
 
+  let stable_window = Duration::from_secs(STABLE_AFTER_SECS);
   for entry in std::fs::read_dir(&src)? {
     let entry = entry?;
     let path = entry.path();
@@ -86,32 +117,18 @@ async fn scan_folder(
       .map(|d| d.as_millis() as i128)
       .unwrap_or(0);
 
-    let key = path.clone();
     let now = Instant::now();
-    let entry_state = tracked.entry(key.clone()).or_insert(Tracked {
+    let entry_state = tracked.entry(path.clone()).or_insert(Tracked {
       size,
       mtime_unix_ms,
       stable_since: None,
       processed: false,
     });
 
-    if entry_state.processed {
-      continue;
-    }
-    if entry_state.size != size || entry_state.mtime_unix_ms != mtime_unix_ms {
-      // 文件还在被写入；重置稳定计时。
-      entry_state.size = size;
-      entry_state.mtime_unix_ms = mtime_unix_ms;
-      entry_state.stable_since = None;
-      continue;
-    }
-    let stable_since = entry_state.stable_since.get_or_insert(now);
-    if now.duration_since(*stable_since) < Duration::from_secs(STABLE_AFTER_SECS) {
+    if !advance_tracked_state(entry_state, size, mtime_unix_ms, now, stable_window) {
       continue;
     }
 
-    // 稳定够久，触发转换。
-    entry_state.processed = true;
     let state = Arc::clone(state);
     let src_path = path.clone();
     let dst_dir = dst.clone();
@@ -142,72 +159,51 @@ async fn run_conversion(
     Some(k) => k,
     None => return,
   };
+
+  // 先登记为 Pending，直接交由 ClusterRouter 智能决策本机执行或溢出至局域网空闲节点。
+  let task_id = state.create_task(1);
+  state.update_task(task_id, |t| {
+    t.current_file = Some(file_name.clone());
+  });
+
+  let cancel_flag = state.get_cancel_flag(task_id);
+  if cancel_flag
+    .as_ref()
+    .is_some_and(|flag| flag.load(Ordering::SeqCst))
+  {
+    state.update_task(task_id, |t| t.finalize(1));
+    state.record_history(task_id);
+    return;
+  }
+
   let stem = src
     .file_stem()
     .and_then(|s| s.to_str())
     .unwrap_or("output");
   let target_path = dst_dir.join(format!("{}.pdf", stem));
-  let strategy = settings::read_collision_strategy();
-  let final_path = match settings::resolve_output_path(&target_path, strategy) {
-    Some(p) => p,
-    None => {
-      info!("watcher: skip existing {}", target_path.display());
-      return;
-    }
-  };
-
-  let task_id = state.create_task(1);
   state.update_task(task_id, |t| {
     t.status = TaskState::Processing;
-    t.current_file = Some(file_name.clone());
   });
 
-  let engine = settings::read_desktop_settings().engine;
-  let prog_id = match tokio::task::spawn_blocking(move || wps_com::check_engine(engine, kind)).await {
-    Ok(Ok(id)) => id,
-    Ok(Err(err)) => {
-      state.update_task(task_id, |t| {
-        t.finalize_failed(err.to_string(), err.code().to_string());
-      });
-      state.record_history(task_id);
-      return;
-    }
-    Err(err) => {
-      state.update_task(task_id, |t| {
-        t.finalize_failed(err.to_string(), "worker_panicked".to_string());
-      });
-      state.record_history(task_id);
-      return;
-    }
+  let job = LocalIngressJob {
+    kind,
+    engine: None,
+    original_name: file_name.clone(),
+    input_path: src.clone(),
+    output_path: target_path,
+    cancel: cancel_flag,
   };
-
-  let src_for_blocking = src.clone();
-  let final_path_for_blocking = final_path.clone();
-  let result = tokio::task::spawn_blocking(move || {
-    wps_com::convert_to_pdf(kind, &prog_id, &src_for_blocking, &final_path_for_blocking, None)
-  })
-  .await;
+  let result = crate::handlers::convert::dispatch_file(&state, job, settings::read_collision_strategy()).await;
 
   match result {
-    Ok(Ok(conversion)) => {
-      state.update_task(task_id, |t| {
-        t.completed_files = 1;
-        t.results = vec![FileResult {
-          file: file_name.clone(),
-          status: "success".to_string(),
-          output: Some(conversion.output.display().to_string()),
-          size: Some(conversion.file_size),
-          duration_ms: Some(conversion.duration_ms),
-          error: None,
-          error_code: None,
-        }];
-        t.finalize(0);
-      });
-      if delete_source {
+    Ok(result) => {
+      let converted = result.is_success();
+      state.update_task(task_id, |task| task.finalize_single(result));
+      if converted && delete_source {
         let _ = tokio::fs::remove_file(&src).await;
       }
     }
-    Ok(Err(err)) => {
+    Err(err) => {
       state.update_task(task_id, |t| {
         t.results = vec![FileResult {
           file: file_name,
@@ -217,17 +213,62 @@ async fn run_conversion(
           duration_ms: None,
           error: Some(err.to_string()),
           error_code: Some(err.code().to_string()),
+          executed_by: None,
         }];
         t.finalize_failed(err.to_string(), err.code().to_string());
       });
     }
-    Err(err) => {
-      state.update_task(task_id, |t| {
-        t.finalize_failed(err.to_string(), "worker_panicked".to_string());
-      });
-    }
   }
   state.record_history(task_id);
-  let _ = final_path; // 抑制 unused 警告
   let _: &Path = &dst_dir;
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn resets_processed_flag_when_file_size_or_mtime_changes() {
+    let t0 = Instant::now();
+    let window = Duration::from_secs(5);
+    let mut tracked = Tracked {
+      size: 100,
+      mtime_unix_ms: 1_000,
+      stable_since: None,
+      processed: false,
+    };
+
+    // 首次发现只记录起点，不立即转换
+    assert!(!advance_tracked_state(&mut tracked, 100, 1_000, t0, window));
+    // 满 5 秒后触发一次转换
+    assert!(advance_tracked_state(
+      &mut tracked,
+      100,
+      1_000,
+      t0 + Duration::from_secs(5),
+      window
+    ));
+    assert!(tracked.processed);
+    // 文件未变更时不会重复触发
+    assert!(!advance_tracked_state(
+      &mut tracked,
+      100,
+      1_000,
+      t0 + Duration::from_secs(10),
+      window
+    ));
+
+    // 原地覆盖新版本（mtime 或 size 变化）：重置 processed 并重新等待稳定窗口
+    let t_mod = t0 + Duration::from_secs(15);
+    assert!(!advance_tracked_state(&mut tracked, 240, 2_000, t_mod, window));
+    assert!(!tracked.processed);
+    assert!(!advance_tracked_state(&mut tracked, 240, 2_000, t_mod, window));
+    assert!(advance_tracked_state(
+      &mut tracked,
+      240,
+      2_000,
+      t_mod + Duration::from_secs(5),
+      window
+    ));
+  }
 }

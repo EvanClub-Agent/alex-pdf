@@ -159,13 +159,15 @@ Content-Type: multipart/form-data
 参数：
 - `file`：Word 或 Excel 文档（必需）
 - `output_name`：输出文件名（可选）
+- `output_folder`：输出文件夹路径（可选，需为绝对路径）
 
 同步示例：
 
 ```bash
 curl -X POST http://127.0.0.1:24568/api/convert \
   -F "file=@C:\\test\\document.docx" \
-  -F "output_name=output.pdf"
+  -F "output_name=output.pdf" \
+  -F "output_folder=C:\\output"
 ```
 
 响应示例：
@@ -182,6 +184,8 @@ curl -X POST http://127.0.0.1:24568/api/convert \
   "error": null
 }
 ```
+
+如果同名策略设为「跳过」，上传和 URL 单文件转换遇到已有 PDF 时，同步请求（含 `response=file`）返回 HTTP 409 和 JSON。此时 `success=false`、`error_code="skipped_existing"`、`output_file=null`。异步请求可凭 `task_id` 查询，任务终态为 `failed`，文件项为 `skipped`。
 
 ### 4) 批量转换
 
@@ -258,7 +262,8 @@ GET /api/status/{task_id}
 
 ## 安全与限制
 
-- 服务仅监听 `127.0.0.1`
+- 本机控制接口监听 `127.0.0.1:24568`。默认在本机转换。升级前已保存的旧路由开关需重新启用一次。启用「过载溢出与报错自动故障转移」后，源文档可以发给局域网协同设备。关闭批量并行后仍可逐文件派发。
+- 开启「共享本机算力」并通过自检后，协同服务监听 TCP 24569。集群口令用于验证节点身份，文档通过 HTTP 传输。启用口令的节点应使用支持双向验证的同版协同协议。
 - 文件类型仅允许 `.doc/.docx/.xls/.xlsx`
 - 批量转换不支持混合 Word/Excel 类型
 - 默认单个文件大小限制 50MB

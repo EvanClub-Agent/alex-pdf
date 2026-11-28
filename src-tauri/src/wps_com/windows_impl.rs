@@ -18,7 +18,7 @@ use windows::Win32::System::Variant::{
 use super::process_kill::KillTracker;
 use super::types::{
   classify_export_error, BatchItem, ConversionError, ConversionResult, DocumentKind, Engine,
-  EngineProbe,
+  EngineProbe, EngineSelfCheckItem,
 };
 
 const WPS_WORD_PROG_IDS: [&str; 4] = [
@@ -111,6 +111,138 @@ pub fn get_wps_version(prog_id: &str) -> Result<String, ConversionError> {
   variant_to_string(variant).or_else(|_| Ok("unknown".to_string()))
 }
 
+/// 对指定引擎与文档类别执行真实的无头 PDF 导出冒烟自检（创建空白文档 → 写入测试内容 →
+/// ExportAsFixedFormat 导出临时 PDF → 校验 `%PDF-` 魔数文件头 → 清理临时文件）。
+/// 用于开启局域网算力广播前确认本机确实具备端到端无阻塞转换能力，而非仅有残留注册表项。
+pub fn self_check_kind(
+  engine: Engine,
+  kind: DocumentKind,
+  tracker: Option<&KillTracker>,
+) -> EngineSelfCheckItem {
+  let prog_id = match check_engine(engine, kind) {
+    Ok(id) => id,
+    Err(err) => {
+      return EngineSelfCheckItem {
+        kind: kind.label().to_string(),
+        available: false,
+        prog_id: None,
+        latency_ms: None,
+        error: Some(err.to_string()),
+      };
+    }
+  };
+
+  match smoke_export_pdf(kind, &prog_id, tracker) {
+    Ok(latency_ms) => EngineSelfCheckItem {
+      kind: kind.label().to_string(),
+      available: true,
+      prog_id: Some(prog_id),
+      latency_ms: Some(latency_ms),
+      error: None,
+    },
+    Err(err) => EngineSelfCheckItem {
+      kind: kind.label().to_string(),
+      available: false,
+      prog_id: Some(prog_id),
+      latency_ms: None,
+      error: Some(err.to_string()),
+    },
+  }
+}
+
+fn smoke_export_pdf(
+  kind: DocumentKind,
+  prog_id: &str,
+  tracker: Option<&KillTracker>,
+) -> Result<u64, ConversionError> {
+  let start = Instant::now();
+  let _com = ComGuard::new()?;
+  let app = init_silent_app(prog_id, tracker)?;
+
+  let temp_pdf = std::env::temp_dir().join(format!(
+    "alexpdf-selfcheck-{}-{}.pdf",
+    kind.label(),
+    uuid::Uuid::new_v4()
+  ));
+  let out_abs = strip_unc_prefix(to_abs_path(&temp_pdf)?);
+  let out_str = out_abs.display().to_string();
+
+  let export_outcome: Result<(), ConversionError> = match kind {
+    DocumentKind::Word => (|| {
+      let docs = variant_to_dispatch(invoke_get(app.inner(), "Documents")?)?;
+      let doc = variant_to_dispatch(invoke_method(&docs, "Add", Vec::new())?)?;
+      if let Ok(content_var) = invoke_get(&doc, "Content") {
+        if let Ok(content) = variant_to_dispatch(content_var) {
+          let _ = invoke_put(
+            &content,
+            "Text",
+            variant_from_str("AlexPDF cluster capability self-check"),
+          );
+        }
+      }
+      let export_res = invoke_method(
+        &doc,
+        "ExportAsFixedFormat",
+        vec![
+          variant_from_str(&out_str),
+          variant_from_i32(WD_EXPORT_FORMAT_PDF),
+        ],
+      )
+      .map(|_| ())
+      .map_err(reclassify_export_error);
+      let _ = invoke_method(&doc, "Close", vec![variant_from_i32(0)]);
+      export_res
+    })(),
+    DocumentKind::Excel => (|| {
+      let workbooks = variant_to_dispatch(invoke_get(app.inner(), "Workbooks")?)?;
+      let wb = variant_to_dispatch(invoke_method(&workbooks, "Add", Vec::new())?)?;
+      // 写入单个单元格文本，避免空白工作簿在 ExportAsFixedFormat 时报无可打印内容。
+      if let Ok(sheet_var) = invoke_get(&wb, "ActiveSheet") {
+        if let Ok(sheet) = variant_to_dispatch(sheet_var) {
+          let cell_var = invoke_get_with_args(&sheet, "Range", vec![variant_from_str("A1")])
+            .or_else(|_| {
+              invoke_get_with_args(
+                &sheet,
+                "Cells",
+                vec![variant_from_i32(1), variant_from_i32(1)],
+              )
+            });
+          if let Ok(cell_var) = cell_var {
+            if let Ok(cell) = variant_to_dispatch(cell_var) {
+              let _ = invoke_put(&cell, "Value2", variant_from_str("AlexPDF self-check"));
+            }
+          }
+        }
+      }
+      let export_res = invoke_method(
+        &wb,
+        "ExportAsFixedFormat",
+        vec![
+          variant_from_i32(XL_EXPORT_FORMAT_PDF),
+          variant_from_str(&out_str),
+        ],
+      )
+      .map(|_| ())
+      .map_err(reclassify_export_error);
+      let _ = invoke_method(&wb, "Close", vec![variant_from_bool(false)]);
+      export_res
+    })(),
+  };
+
+  let verify_res = export_outcome.and_then(|()| {
+    let bytes = std::fs::read(&out_abs)?;
+    if bytes.len() < 5 || &bytes[..5] != b"%PDF-" {
+      return Err(ConversionError::ExportFailed(
+        "自检导出的文件不是有效的 PDF".to_string(),
+      ));
+    }
+    Ok(start.elapsed().as_millis() as u64)
+  });
+
+  let _ = std::fs::remove_file(&out_abs);
+  verify_res
+}
+
 pub fn convert_to_pdf(
   kind: DocumentKind,
   prog_id: &str,
@@ -120,18 +252,8 @@ pub fn convert_to_pdf(
 ) -> Result<ConversionResult, ConversionError> {
   // Each conversion runs on its own thread with a dedicated COM apartment.
   let _com = ComGuard::new()?;
-  let app = AppGuard::new(prog_id)?;
-
-  if let Some(tracker) = tracker {
-    track_app_process(app.inner(), tracker);
-  }
-
-  // Keep WPS invisible and silent for conversion.
-  invoke_put(app.inner(), "Visible", variant_from_bool(false))?;
-  invoke_put(app.inner(), "DisplayAlerts", variant_from_i32(0))?;
-
-  let result = convert_with_app(kind, app.inner(), input_path, output_path);
-  result
+  let app = init_silent_app(prog_id, tracker)?;
+  convert_with_app(kind, app.inner(), input_path, output_path)
 }
 
 pub fn convert_batch_to_pdf<F>(
@@ -150,11 +272,7 @@ where
   }
 
   let _com = ComGuard::new()?;
-  let app = AppGuard::new(prog_id)?;
-
-  track_app_process(app.inner(), tracker);
-  invoke_put(app.inner(), "Visible", variant_from_bool(false))?;
-  invoke_put(app.inner(), "DisplayAlerts", variant_from_i32(0))?;
+  let app = init_silent_app(prog_id, Some(tracker))?;
 
   let total = items.len();
   let mut results = Vec::with_capacity(total);
@@ -176,17 +294,71 @@ where
   Ok(results)
 }
 
-// Office exposes its top-level window as a COM long. Some WPS versions omit Hwnd.
-fn track_app_process(app: &IDispatch, tracker: &KillTracker) {
-  if let Ok(mut window) = invoke_get(app, "Hwnd") {
-    unsafe {
-      let value = &*window.Anonymous.Anonymous;
-      if value.vt == VT_I4 {
-        tracker.track_window(windows::Win32::Foundation::HWND(value.Anonymous.lVal as isize));
-      }
-      let _ = VariantClear(&mut window);
-    }
+fn app_window(app: &IDispatch) -> Option<isize> {
+  let mut window = invoke_get(app, "Hwnd").ok()?;
+  unsafe {
+    let value = &*window.Anonymous.Anonymous;
+    let hwnd = (value.vt == VT_I4).then(|| value.Anonymous.lVal as isize);
+    let _ = VariantClear(&mut window);
+    hwnd
   }
+}
+
+fn init_silent_app(prog_id: &str, tracker: Option<&KillTracker>) -> Result<AppGuard, ConversionError> {
+  start_app(prog_id, |hwnd| {
+    if let Some(tracker) = tracker {
+      tracker.track_window(windows::Win32::Foundation::HWND(hwnd));
+    }
+    Ok(())
+  })
+}
+
+fn start_app(
+  prog_id: &str,
+  notify: impl FnOnce(isize) -> std::io::Result<()>,
+) -> Result<AppGuard, ConversionError> {
+  let app = AppGuard::new(prog_id)?;
+  if let Some(hwnd) = app_window(app.inner()) {
+    notify(hwnd)?;
+  }
+  invoke_put(app.inner(), "Visible", variant_from_bool(false))?;
+  invoke_put(app.inner(), "DisplayAlerts", variant_from_i32(0))?;
+  Ok(app)
+}
+
+/// Runs in a dedicated child with one COM apartment. EOF triggers graceful Quit.
+pub fn run_worker() -> std::io::Result<()> {
+  use super::worker::{WorkerEvent, WorkerRequest};
+  use std::io::{BufRead, Write};
+  fn emit(event: WorkerEvent) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer(&mut out, &event)?;
+    out.write_all(b"\n")?;
+    out.flush()
+  }
+  let mut session = None;
+  let _com = ComGuard::new().map_err(std::io::Error::other)?;
+  // Declare app after the apartment, so Quit and Release precede CoUninitialize.
+  let mut app = None;
+  for line in std::io::stdin().lock().lines() {
+    let req: WorkerRequest = serde_json::from_str(&line?)?;
+    let result = (|| {
+      if session != Some((req.engine, req.kind)) {
+        app.take();
+        let id = check_engine(req.engine, req.kind)?;
+        app = Some(start_app(&id, |hwnd| emit(WorkerEvent::Window(hwnd)))?);
+        session = Some((req.engine, req.kind));
+      }
+      convert_with_app(
+        req.kind,
+        app.as_ref().expect("initialized COM session").inner(),
+        &req.input,
+        &req.output,
+      )
+    })();
+    emit(WorkerEvent::Finished(result))?;
+  }
+  Ok(())
 }
 
 fn convert_with_app(
@@ -288,10 +460,18 @@ fn clsid_from_progid(prog_id: &str) -> Result<GUID, ConversionError> {
 }
 
 fn invoke_get(dispatch: &IDispatch, name: &str) -> Result<VARIANT, ConversionError> {
+  invoke_get_with_args(dispatch, name, Vec::new())
+}
+
+fn invoke_get_with_args(
+  dispatch: &IDispatch,
+  name: &str,
+  args: Vec<VARIANT>,
+) -> Result<VARIANT, ConversionError> {
   let dispid = get_dispid(dispatch, name)?;
   // Office expects PROPERTYGET | METHOD; bare PROPERTYGET fails on some Word/Excel hosts.
   let flags = DISPATCH_FLAGS(DISPATCH_PROPERTYGET.0 | DISPATCH_METHOD.0);
-  invoke(dispatch, dispid, flags, Vec::new())
+  invoke(dispatch, dispid, flags, args)
 }
 
 fn invoke_put(dispatch: &IDispatch, name: &str, value: VARIANT) -> Result<(), ConversionError> {

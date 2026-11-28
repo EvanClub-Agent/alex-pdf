@@ -3,10 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type {
   BatchConvertResponse,
+  CapabilitySelfCheckReport,
   CheckWpsResponse,
+  ClusterStatusResponse,
   DesktopSettingsResponse,
   Engine,
   HealthResponse,
+  PeerNodeView,
   PendingInstallResponse,
   SettingsResponse,
   SingleConvertResponse,
@@ -178,19 +181,29 @@ export async function getEngineVersion(engine: Engine): Promise<EngineVersionRes
   return data;
 }
 
+// 同名跳过的 409 携带完整的 SingleConvertResponse，界面需要展示其中的原因。
+function singleConversionStatus(status: number): boolean {
+  return (status >= 200 && status < 300) || status === 409;
+}
+
 export async function convertSingle(
   file: File,
   outputName?: string,
-  asyncMode = true
+  asyncMode = true,
+  outputFolder?: string
 ): Promise<SingleConvertResponse> {
   const form = new FormData();
   form.append("file", file, file.name);
   if (outputName) {
     form.append("output_name", outputName);
   }
+  if (outputFolder) {
+    form.append("output_folder", outputFolder);
+  }
 
   const { data } = await client.post<SingleConvertResponse>("/api/convert", form, {
-    params: asyncMode ? { async: "true" } : undefined
+    params: asyncMode ? { async: "true" } : undefined,
+    validateStatus: singleConversionStatus
   });
   return data;
 }
@@ -210,6 +223,7 @@ export async function convertFromUrl(
     },
     {
       params: asyncMode ? { async: "true" } : undefined,
+      validateStatus: singleConversionStatus,
       timeout: 0
     }
   );
@@ -338,5 +352,52 @@ export async function listTasks(params: {
     params,
     timeout: 10000
   });
+  return data;
+}
+
+export async function getClusterStatus(): Promise<ClusterStatusResponse> {
+  const { data } = await client.get<ClusterStatusResponse>("/api/cluster/status", {
+    timeout: 8000
+  });
+  return data;
+}
+
+export type UpdateClusterConfigPayload = Partial<{
+  node_name: string;
+  share_compute_enabled: boolean;
+  auto_route_enabled: boolean;
+  parallel_batch_enabled: boolean;
+  max_shared_queue: number;
+  cluster_secret: string;
+  seed_peers: string[];
+}>;
+
+export async function updateClusterConfig(
+  payload: UpdateClusterConfigPayload
+): Promise<ClusterStatusResponse> {
+  const { data } = await client.put<ClusterStatusResponse>("/api/cluster/config", payload, {
+    timeout: 45000
+  });
+  return data;
+}
+
+export async function runClusterSelfCheck(): Promise<CapabilitySelfCheckReport> {
+  const { data } = await client.post<CapabilitySelfCheckReport>(
+    "/api/cluster/self-check",
+    {},
+    { timeout: 45000 }
+  );
+  return data;
+}
+
+export async function probeClusterPeer(
+  address: string,
+  saveAsSeed = true
+): Promise<{ success: boolean; peer: PeerNodeView }> {
+  const { data } = await client.post<{ success: boolean; peer: PeerNodeView }>(
+    "/api/cluster/peers/probe",
+    { address, save_as_seed: saveAsSeed },
+    { timeout: 8000 }
+  );
   return data;
 }

@@ -40,7 +40,24 @@ pub struct FileResult {
   pub error: Option<String>,
   /// 稳定的错误分类码，便于前端按类型展示文案。
   pub error_code: Option<String>,
+  /// 实际完成本次文件转换的执行节点（如 `"本机"` 或 `"PC-B (192.168.1.20:24569)"`）。
+  #[serde(default)]
+  pub executed_by: Option<String>,
 }
+
+impl FileResult {
+  pub fn is_success(&self) -> bool {
+    self.status == "success"
+  }
+
+  /// 旧版历史可能在 skipped 项中记录了同名文件的路径。只有成功项发布过产物。
+  pub fn published_output(&self) -> Option<&str> {
+    self.output.as_deref().filter(|_| self.is_success())
+  }
+}
+
+pub const MAX_IN_MEMORY_FINISHED_TASKS: usize = 200;
+pub const FINISHED_TASK_TTL_SECS: i64 = 3600;
 
 #[derive(Debug, Clone)]
 pub struct TaskInfo {
@@ -54,6 +71,9 @@ pub struct TaskInfo {
   pub error: Option<String>,
   pub error_code: Option<String>,
   pub started_at: DateTime<Local>,
+  pub finished_at: Option<DateTime<Local>>,
+  /// 终态快照已写入 SQLite 后置为 true，仅此类条目参与内存淘汰。
+  pub persisted: bool,
   pub cancel_flag: Arc<AtomicBool>,
   /// 任务终态后回调的 URL（POST JSON）。失败会指数退避重试 3 次。
   pub webhook_url: Option<String>,
@@ -72,6 +92,8 @@ impl TaskInfo {
       error: None,
       error_code: None,
       started_at: Local::now(),
+      finished_at: None,
+      persisted: false,
       cancel_flag: Arc::new(AtomicBool::new(false)),
       webhook_url: None,
     }
@@ -84,6 +106,7 @@ impl TaskInfo {
   /// 在任务结束时统一设置最终状态。若期间用户请求过取消，则覆盖为 Cancelled。
   pub fn finalize(&mut self, failed: usize) {
     self.progress = 100;
+    self.finished_at = Some(Local::now());
     if self.cancel_flag.load(Ordering::SeqCst) {
       self.status = TaskState::Cancelled;
       if self.error.is_none() {
@@ -95,6 +118,17 @@ impl TaskInfo {
     } else {
       self.status = TaskState::Failed;
     }
+  }
+
+  pub fn finalize_single(&mut self, result: FileResult) {
+    let failed = !result.is_success();
+    if failed && !self.is_cancelled() {
+      self.error = result.error.clone();
+      self.error_code = result.error_code.clone();
+    }
+    self.completed_files = 1;
+    self.results = vec![result];
+    self.finalize(usize::from(failed));
   }
 
   /// 单文件失败的终止：写入 error/code，再走 finalize。
@@ -169,16 +203,40 @@ pub struct AppState {
   /// 取消下载的协作信号；下载循环在每个 chunk 后检查。
   pub update_cancel_flag: Arc<AtomicBool>,
   pub history: Arc<crate::history::HistoryStore>,
+  pub cluster: Arc<crate::cluster::ClusterManager>,
 }
 
 impl AppState {
   pub fn new() -> Self {
+    Self::with_history(Arc::new(crate::history::HistoryStore::new()))
+  }
+
+  pub fn with_history(history: Arc<crate::history::HistoryStore>) -> Self {
+    let conversion_limit = Arc::new(Semaphore::new(1));
+    let cluster_cfg = crate::settings::read_desktop_settings().cluster;
+    let cluster = crate::cluster::ClusterManager::new(cluster_cfg, conversion_limit.clone());
     Self {
       tasks: DashMap::new(),
-      conversion_limit: Arc::new(Semaphore::new(1)),
+      conversion_limit,
       update_progress: Arc::new(Mutex::new(UpdateProgress::default())),
       update_cancel_flag: Arc::new(AtomicBool::new(false)),
-      history: Arc::new(crate::history::HistoryStore::new()),
+      history,
+      cluster,
+    }
+  }
+
+  pub fn with_history_and_cluster(
+    history: Arc<crate::history::HistoryStore>,
+    conversion_limit: Arc<Semaphore>,
+    cluster: Arc<crate::cluster::ClusterManager>,
+  ) -> Self {
+    Self {
+      tasks: DashMap::new(),
+      conversion_limit,
+      update_progress: Arc::new(Mutex::new(UpdateProgress::default())),
+      update_cancel_flag: Arc::new(AtomicBool::new(false)),
+      history,
+      cluster,
     }
   }
 
@@ -222,7 +280,64 @@ impl AppState {
     self.tasks.get(&id).map(|entry| entry.to_response())
   }
 
-  /// 任务进入终态后调用：把当前快照异步写入历史文件，并按需触发 webhook 回调。
+  /// 优先从内存读取活跃或近期任务，若已被内存淘汰（或服务曾重启）则透明回源 SQLite 历史库。
+  pub async fn resolve_task(&self, id: Uuid) -> Option<TaskStatusResponse> {
+    if let Some(in_mem) = self.get_task_response(id) {
+      return Some(in_mem);
+    }
+    self.history.get(id).await
+  }
+
+  /// 淘汰已落盘的超期或超量终态任务，绝不触碰 Pending / Processing 活跃任务。
+  pub fn prune_finished_tasks(&self) {
+    self.prune_finished_tasks_with_limits(
+      Local::now(),
+      FINISHED_TASK_TTL_SECS,
+      MAX_IN_MEMORY_FINISHED_TASKS,
+    );
+  }
+
+  pub fn prune_finished_tasks_with_limits(
+    &self,
+    now: DateTime<Local>,
+    ttl_secs: i64,
+    max_finished: usize,
+  ) {
+    let mut survivors: Vec<(Uuid, DateTime<Local>)> = Vec::new();
+    let mut expired_ids: Vec<Uuid> = Vec::new();
+
+    for entry in self.tasks.iter() {
+      if !entry.persisted {
+        continue;
+      }
+      if !matches!(
+        entry.status,
+        TaskState::Completed | TaskState::Failed | TaskState::Cancelled
+      ) {
+        continue;
+      }
+      let finished_at = entry.finished_at.unwrap_or(entry.started_at);
+      if now.signed_duration_since(finished_at).num_seconds() >= ttl_secs {
+        expired_ids.push(entry.id);
+      } else {
+        survivors.push((entry.id, finished_at));
+      }
+    }
+
+    for id in expired_ids {
+      self.tasks.remove(&id);
+    }
+
+    if survivors.len() > max_finished {
+      survivors.sort_by_key(|(_, finished_at)| *finished_at);
+      let excess = survivors.len() - max_finished;
+      for (id, _) in survivors.into_iter().take(excess) {
+        self.tasks.remove(&id);
+      }
+    }
+  }
+
+  /// 任务进入终态后调用：把当前快照异步写入历史文件，执行内存上限淘汰，并按需触发 webhook 回调。
   pub fn record_history(self: &Arc<Self>, id: Uuid) {
     let Some(snapshot) = self.get_task_response(id) else {
       return;
@@ -231,9 +346,15 @@ impl AppState {
       .tasks
       .get(&id)
       .and_then(|t| t.webhook_url.clone());
-    let history = self.history.clone();
+    let state = Arc::clone(self);
     tokio::spawn(async move {
-      history.append(&snapshot).await;
+      match state.history.append(&snapshot).await {
+        Ok(()) => {
+          state.update_task(id, |t| t.persisted = true);
+          state.prune_finished_tasks();
+        }
+        Err(err) => tracing::error!(%id, %err, "历史写入失败，任务保留在内存"),
+      }
       if let Some(url) = webhook_url {
         crate::webhook::deliver(&url, &snapshot).await;
       }
@@ -246,5 +367,88 @@ impl AppState {
       .acquire_owned()
       .await
       .expect("conversion permit")
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use chrono::Duration as ChronoDuration;
+
+  #[tokio::test]
+  async fn retains_completed_task_when_database_cannot_be_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::with_history(Arc::new(
+      crate::history::HistoryStore::with_path(dir.path().to_owned())
+    )));
+    let id = state.create_task(1);
+    state.update_task(id, |task| task.finalize(0));
+    state.record_history(id);
+    tokio::task::yield_now().await;
+    assert!(!state.tasks.get(&id).unwrap().persisted);
+    state.prune_finished_tasks_with_limits(Local::now(), 0, 0);
+    assert_eq!(state.resolve_task(id).await.unwrap().status, TaskState::Completed);
+  }
+
+  #[tokio::test]
+  async fn evicts_persisted_finished_tasks_while_preserving_active_and_sqlite_fallback() {
+    let dir = std::env::temp_dir().join(format!("alexpdf-state-test-{}", Uuid::new_v4()));
+    let store = Arc::new(crate::history::HistoryStore::with_path(dir.join("history.sqlite")));
+    let state = Arc::new(AppState::with_history(store));
+
+    let active_pending = state.create_task(1);
+    let active_processing = state.create_task(1);
+    state.update_task(active_processing, |t| t.status = TaskState::Processing);
+
+    let unpersisted_done = state.create_task(1);
+    state.update_task(unpersisted_done, |t| t.finalize(0));
+
+    let base_now = Local::now();
+    let expired_done = state.create_task(1);
+    state.update_task(expired_done, |t| {
+      t.finalize(0);
+      t.finished_at = Some(base_now - ChronoDuration::seconds(120));
+      t.persisted = true;
+    });
+    let expired_snapshot = state.get_task_response(expired_done).unwrap();
+    state.history.append(&expired_snapshot).await.unwrap();
+
+    let old_done = state.create_task(1);
+    state.update_task(old_done, |t| {
+      t.finalize(0);
+      t.finished_at = Some(base_now - ChronoDuration::seconds(20));
+      t.persisted = true;
+    });
+    state
+      .history
+      .append(&state.get_task_response(old_done).unwrap())
+      .await.unwrap();
+
+    let recent_done = state.create_task(1);
+    state.update_task(recent_done, |t| {
+      t.finalize(0);
+      t.finished_at = Some(base_now - ChronoDuration::seconds(5));
+      t.persisted = true;
+    });
+    state
+      .history
+      .append(&state.get_task_response(recent_done).unwrap())
+      .await.unwrap();
+
+    // TTL = 60s（淘汰 expired_done），且最多保留 1 条已落盘终态（淘汰较旧的 old_done，保留 recent_done）。
+    state.prune_finished_tasks_with_limits(base_now, 60, 1);
+
+    assert!(state.tasks.contains_key(&active_pending));
+    assert!(state.tasks.contains_key(&active_processing));
+    assert!(state.tasks.contains_key(&unpersisted_done));
+    assert!(state.tasks.contains_key(&recent_done));
+    assert!(!state.tasks.contains_key(&expired_done));
+    assert!(!state.tasks.contains_key(&old_done));
+
+    // 已从内存淘汰的任务仍可通过 resolve_task 透明回源 SQLite。
+    let fallback = state.resolve_task(expired_done).await.expect("fallback from sqlite");
+    assert_eq!(fallback.status, TaskState::Completed);
+
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

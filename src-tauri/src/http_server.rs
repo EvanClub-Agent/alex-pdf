@@ -16,6 +16,9 @@ use crate::settings;
 use utoipa::OpenApi;
 
 use crate::handlers::{
+  cluster::{
+    get_cluster_status, probe_cluster_peer, run_cluster_self_check, update_cluster_config,
+  },
   convert::convert_batch,
   convert::convert_batch_from_urls,
   convert::convert_from_url,
@@ -105,6 +108,10 @@ pub async fn run(state: Arc<AppState>) -> anyhow::Result<()> {
     .route("/api/settings", get(get_settings).put(update_settings))
     .route("/api/check-wps", get(check_wps))
     .route("/api/diagnostics", get(get_diagnostics))
+    .route("/api/cluster/status", get(get_cluster_status))
+    .route("/api/cluster/config", axum::routing::put(update_cluster_config))
+    .route("/api/cluster/self-check", post(run_cluster_self_check))
+    .route("/api/cluster/peers/probe", post(probe_cluster_peer))
     .route("/api/engine-version", get(get_engine_version))
     .route("/api/convert", post(convert_single))
     .route("/api/convert-from-url", post(convert_from_url))

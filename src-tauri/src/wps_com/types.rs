@@ -32,7 +32,26 @@ pub struct EngineProbe {
   pub error: Option<String>,
 }
 
-#[derive(Debug)]
+/// 单项文档引擎（Word 或 Excel）的真实 PDF 导出自检结果。
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EngineSelfCheckItem {
+  pub kind: String,
+  pub available: bool,
+  pub prog_id: Option<String>,
+  pub latency_ms: Option<u64>,
+  pub error: Option<String>,
+}
+
+/// 节点开启局域网算力广播前必须通过的真实转换能力自检报告。
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CapabilitySelfCheckReport {
+  pub passed: bool,
+  pub word: EngineSelfCheckItem,
+  pub excel: EngineSelfCheckItem,
+  pub checked_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ConversionResult {
   pub input: PathBuf,
   pub output: PathBuf,
@@ -47,7 +66,7 @@ pub struct BatchItem {
   pub output: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DocumentKind {
   Word,
   Excel,
@@ -70,7 +89,7 @@ impl DocumentKind {
   }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Serialize, Deserialize)]
 pub enum ConversionError {
   /// Office / WPS 引擎未安装，或 COM 初始化失败。
   #[error("Office/WPS COM unavailable: {0}")]
@@ -91,7 +110,7 @@ pub enum ConversionError {
   #[error("conversion cancelled")]
   Cancelled,
   #[error("IO error: {0}")]
-  Io(#[from] std::io::Error),
+  Io(#[from] #[serde(with = "io_message")] std::io::Error),
   #[error("conversion failed: {0}")]
   Unknown(String),
 }
@@ -129,4 +148,15 @@ pub fn classify_export_error(message: &str) -> ConversionError {
     return ConversionError::UnsupportedFormat(message.to_string());
   }
   ConversionError::ExportFailed(message.to_string())
+}
+
+mod io_message {
+  use serde::{Deserialize, Deserializer, Serializer};
+  use std::io;
+  pub fn serialize<S: Serializer>(err: &io::Error, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(err)
+  }
+  pub fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<io::Error, D::Error> {
+    String::deserialize(decoder).map(io::Error::other)
+  }
 }

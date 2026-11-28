@@ -56,7 +56,7 @@ pub async fn preview_pdf(
         }
     };
 
-    if !is_allowed(&state, &canonical) {
+    if !is_allowed(&state, &canonical).await {
         return Err(reject(
             StatusCode::FORBIDDEN,
             "不允许预览该路径，仅支持任务产物或输出目录内的 PDF",
@@ -94,11 +94,11 @@ fn reject(status: StatusCode, message: &str) -> (StatusCode, Json<ErrorResponse>
     )
 }
 
-fn is_allowed(state: &AppState, canonical: &Path) -> bool {
-    // 1) 命中任务产物精确文件
+async fn is_allowed(state: &AppState, canonical: &Path) -> bool {
+    // 1) 命中内存任务产物精确文件
     for entry in state.tasks.iter() {
         for result in &entry.results {
-            if let Some(output) = result.output.as_ref() {
+            if let Some(output) = result.published_output() {
                 let candidate = PathBuf::from(output);
                 if let Ok(canon) = candidate.canonicalize() {
                     if strip_unc(canon) == canonical {
@@ -118,7 +118,8 @@ fn is_allowed(state: &AppState, canonical: &Path) -> bool {
         }
     }
 
-    false
+    // 3) 回源 SQLite 历史表（覆盖自定义 output_folder 下已被内存淘汰或重启前的历史产物）
+    state.history.contains_output_file(canonical).await
 }
 
 fn allowed_dirs() -> Vec<PathBuf> {

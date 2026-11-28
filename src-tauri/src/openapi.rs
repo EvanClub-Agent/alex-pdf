@@ -3,12 +3,15 @@
 
 use utoipa::OpenApi;
 
+use crate::cluster::types::{ClusterStatusResponse, NodeTelemetrySnapshot, PeerNodeView};
 use crate::handlers::{
-  convert, diagnostics, health, preview, result, settings, status, update,
+  cluster, convert, diagnostics, health, preview, result, settings, status, update,
 };
 use crate::settings::{CollisionStrategy, WatchFolder};
 use crate::state::{FileResult, TaskState, TaskStatusResponse, UpdateProgress, UpdateStatus};
-use crate::wps_com::types::{Engine, EngineProbe};
+use crate::wps_com::types::{
+  CapabilitySelfCheckReport, Engine, EngineProbe, EngineSelfCheckItem,
+};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -22,6 +25,10 @@ use crate::wps_com::types::{Engine, EngineProbe};
     health::check_wps,
     health::get_engine_version,
     diagnostics::get_diagnostics,
+    cluster::get_cluster_status,
+    cluster::update_cluster_config,
+    cluster::run_cluster_self_check,
+    cluster::probe_cluster_peer,
     settings::get_settings,
     settings::update_settings,
     convert::convert_single,
@@ -48,6 +55,14 @@ use crate::wps_com::types::{Engine, EngineProbe};
     WatchFolder,
     Engine,
     EngineProbe,
+    EngineSelfCheckItem,
+    CapabilitySelfCheckReport,
+    NodeTelemetrySnapshot,
+    PeerNodeView,
+    ClusterStatusResponse,
+    cluster::UpdateClusterConfigRequest,
+    cluster::ProbePeerRequest,
+    cluster::ProbePeerResponse,
     TaskState,
     FileResult,
     TaskStatusResponse,
@@ -82,6 +97,7 @@ use crate::wps_com::types::{Engine, EngineProbe};
   )),
   tags(
     (name = "health", description = "健康检查与引擎探测"),
+    (name = "cluster", description = "局域网算力共享与智能负载均衡"),
     (name = "settings", description = "服务端设置"),
     (name = "convert", description = "文档转换"),
     (name = "tasks", description = "任务状态/历史/取消"),

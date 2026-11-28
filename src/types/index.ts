@@ -11,6 +11,7 @@ export type FileItem = {
   error?: string;
   errorCode?: string;
   durationMs?: number;
+  executedBy?: string;
 };
 
 export type Engine = "auto" | "wps" | "office";
@@ -117,6 +118,7 @@ export type ConversionErrorCode =
   | "password_protected"
   | "file_corrupted"
   | "unsupported_format"
+  | "skipped_existing"
   | "export_failed"
   | "timeout"
   | "cancelled"
@@ -169,6 +171,7 @@ export type FileResult = {
   duration_ms?: number | null;
   error?: string | null;
   error_code?: ConversionErrorCode | string | null;
+  executed_by?: string | null;
 };
 
 export type SingleConvertResponse = {
@@ -180,6 +183,8 @@ export type SingleConvertResponse = {
   duration_ms?: number | null;
   message: string;
   error?: string | null;
+  error_code?: ConversionErrorCode | string | null;
+  executed_by?: string | null;
 };
 
 export type BatchConvertResponse = {
@@ -204,4 +209,77 @@ export type TaskStatusResponse = {
   error?: string | null;
   error_code?: ConversionErrorCode | string | null;
   started_at: string;
+};
+
+export type EngineSelfCheckItem = {
+  kind: string;
+  available: boolean;
+  prog_id: string | null;
+  latency_ms: number | null;
+  error: string | null;
+};
+
+export type CapabilitySelfCheckReport = {
+  passed: boolean;
+  word: EngineSelfCheckItem;
+  excel: EngineSelfCheckItem;
+  checked_at: string;
+};
+
+export type NodeTelemetrySnapshot = {
+  node_id: string;
+  node_name: string;
+  peer_port: number;
+  version: string;
+  sharing_active: boolean;
+  word_available: boolean;
+  excel_available: boolean;
+  in_flight: number;
+  queued_tasks: number;
+  reserved_leases: number;
+  max_shared_queue: number;
+  ewma_latency_ms: number;
+  total_handled_local: number;
+  total_handled_peer: number;
+  total_failures: number;
+  known_peers: string[];
+};
+
+export type PeerNodeView = {
+  node_id: string;
+  node_name: string;
+  address: string;
+  online: boolean;
+  sharing_active: boolean;
+  word_available: boolean;
+  excel_available: boolean;
+  in_flight: number;
+  queued_tasks: number;
+  reserved_leases: number;
+  max_shared_queue: number;
+  ewma_latency_ms: number;
+  rtt_ms: number | null;
+  circuit_state: "closed" | "open" | "half_open" | string;
+  load_score_ms: number;
+  delegated_succeeded: number;
+  delegated_failed: number;
+  last_seen_secs_ago: number;
+  discovery_source: string;
+};
+
+export type ClusterStatusResponse = {
+  node_id: string;
+  node_name: string;
+  local_ip: string | null;
+  peer_port: number;
+  share_compute_enabled: boolean;
+  sharing_active: boolean;
+  auto_route_enabled: boolean;
+  parallel_batch_enabled: boolean;
+  max_shared_queue: number;
+  cluster_secret_configured: boolean;
+  seed_peers: string[];
+  self_check: CapabilitySelfCheckReport | null;
+  local_telemetry: NodeTelemetrySnapshot;
+  peers: PeerNodeView[];
 };

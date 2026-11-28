@@ -26,7 +26,7 @@ pub async fn get_status(
   State(state): State<Arc<AppState>>,
 ) -> Result<Json<TaskStatusResponse>, StatusCode> {
   let id = uuid::Uuid::parse_str(&task_id).map_err(|_| StatusCode::BAD_REQUEST)?;
-  match state.get_task_response(id) {
+  match state.resolve_task(id).await {
     Some(status) => Ok(Json(status)),
     None => Err(StatusCode::NOT_FOUND),
   }
@@ -102,7 +102,8 @@ pub async fn get_task_report_csv(
 ) -> Result<impl IntoResponse, StatusCode> {
   let id = uuid::Uuid::parse_str(&task_id).map_err(|_| StatusCode::BAD_REQUEST)?;
   let task = state
-    .get_task_response(id)
+    .resolve_task(id)
+    .await
     .ok_or(StatusCode::NOT_FOUND)?;
 
   let mut csv = String::from("file,status,output,size,duration_ms,error_code,error\n");
@@ -112,7 +113,7 @@ pub async fn get_task_report_csv(
         "{},{},{},{},{},{},{}\n",
         csv_escape(&r.file),
         csv_escape(&r.status),
-        csv_escape(r.output.as_deref().unwrap_or("")),
+        csv_escape(r.published_output().unwrap_or("")),
         r.size.map(|v| v.to_string()).unwrap_or_default(),
         r.duration_ms.map(|v| v.to_string()).unwrap_or_default(),
         csv_escape(r.error_code.as_deref().unwrap_or("")),
@@ -150,12 +151,13 @@ fn csv_escape(s: &str) -> String {
   responses((status = 200, description = "任务队列概览", body = QueueResponse))
 )]
 pub async fn get_queue(State(state): State<Arc<AppState>>) -> Json<QueueResponse> {
+  let history_counts = state.history.status_counts().await;
   let mut counts = QueueCounts {
     pending: 0,
     processing: 0,
-    completed: 0,
-    failed: 0,
-    cancelled: 0,
+    completed: history_counts.completed,
+    failed: history_counts.failed,
+    cancelled: history_counts.cancelled,
   };
   let mut active: Vec<TaskStatusResponse> = Vec::new();
   for entry in state.tasks.iter() {
@@ -168,9 +170,11 @@ pub async fn get_queue(State(state): State<Arc<AppState>>) -> Json<QueueResponse
         counts.processing += 1;
         active.push(entry.to_response());
       }
-      crate::state::TaskState::Completed => counts.completed += 1,
-      crate::state::TaskState::Failed => counts.failed += 1,
-      crate::state::TaskState::Cancelled => counts.cancelled += 1,
+      // 仅补充刚结束但尚未完成异步 SQLite 落盘的极短窗口条目，避免与 history_counts 重复累加。
+      crate::state::TaskState::Completed if !entry.persisted => counts.completed += 1,
+      crate::state::TaskState::Failed if !entry.persisted => counts.failed += 1,
+      crate::state::TaskState::Cancelled if !entry.persisted => counts.cancelled += 1,
+      _ => {}
     }
   }
   // 活跃任务按开始时间倒序，最多 50 条避免响应过大
@@ -195,6 +199,14 @@ pub async fn cancel_task(
 ) -> Result<Json<CancelTaskResponse>, StatusCode> {
   let id = uuid::Uuid::parse_str(&task_id).map_err(|_| StatusCode::BAD_REQUEST)?;
   if state.get_task_response(id).is_none() {
+    if state.history.get(id).await.is_some() {
+      return Ok(Json(CancelTaskResponse {
+        success: true,
+        task_id,
+        cancelled: false,
+        message: "任务已结束，仅记录取消标记".to_string(),
+      }));
+    }
     return Err(StatusCode::NOT_FOUND);
   }
   let switched = state.request_cancel(id);
@@ -208,4 +220,64 @@ pub async fn cancel_task(
       "任务已结束，仅记录取消标记".to_string()
     },
   }))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::history::HistoryStore;
+  use crate::state::{FileResult, TaskState};
+  use uuid::Uuid;
+
+  #[tokio::test]
+  async fn status_csv_and_queue_fallback_to_sqlite_history() {
+    let dir = std::env::temp_dir().join(format!("alexpdf-status-test-{}", Uuid::new_v4()));
+    let store = Arc::new(HistoryStore::with_path(dir.join("history.sqlite")));
+    let historic_id = Uuid::new_v4();
+    store
+      .append(&TaskStatusResponse {
+        task_id: historic_id.to_string(),
+        status: TaskState::Completed,
+        progress: 100,
+        current_file: None,
+        total_files: 1,
+        completed_files: 1,
+        results: Some(vec![FileResult {
+          file: "report.docx".to_string(),
+          status: "success".to_string(),
+          output: Some("/tmp/report.pdf".to_string()),
+          size: Some(256),
+          duration_ms: Some(15),
+          error: None,
+          error_code: None,
+          executed_by: None,
+        }]),
+        error: None,
+        error_code: None,
+        started_at: "2026-01-01T00:00:00+08:00".to_string(),
+      })
+      .await.unwrap();
+
+    let state = Arc::new(AppState::with_history(store));
+    let pending_id = state.create_task(1);
+
+    let Json(found) = get_status(Path(historic_id.to_string()), State(state.clone()))
+      .await
+      .expect("historic status");
+    assert_eq!(found.task_id, historic_id.to_string());
+
+    let csv_resp = get_task_report_csv(Path(historic_id.to_string()), State(state.clone()))
+      .await
+      .expect("historic csv")
+      .into_response();
+    assert_eq!(csv_resp.status(), StatusCode::OK);
+
+    let Json(queue) = get_queue(State(state.clone())).await;
+    assert_eq!(queue.counts.pending, 1);
+    assert_eq!(queue.counts.completed, 1);
+    assert_eq!(queue.active.len(), 1);
+    assert_eq!(queue.active[0].task_id, pending_id.to_string());
+
+    let _ = std::fs::remove_dir_all(&dir);
+  }
 }

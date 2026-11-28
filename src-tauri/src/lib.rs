@@ -1,8 +1,10 @@
+pub mod cluster;
 pub mod desktop;
 pub mod handlers;
 pub mod history;
 pub mod http_server;
 pub mod openapi;
+mod output;
 pub mod settings;
 pub mod state;
 pub mod watcher;

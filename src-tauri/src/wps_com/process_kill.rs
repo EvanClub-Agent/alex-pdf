@@ -31,7 +31,8 @@ impl KillTracker {
     };
     let mut pid = 0;
     unsafe {
-      if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || existing.contains(&pid) {
+      if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid == 0
+        || pid == std::process::id() || existing.contains(&pid) {
         return;
       }
       if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {

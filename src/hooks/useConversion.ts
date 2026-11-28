@@ -142,6 +142,7 @@ export function useConversion(
                 error: result.error ?? undefined,
                 errorCode: result.error_code ?? undefined,
                 durationMs: result.duration_ms ?? undefined,
+                executedBy: result.executed_by ?? undefined,
                 selected: false
               };
             })

@@ -95,6 +95,11 @@ export function FileList({
               <div className="attachment-meta">
                 <span>{formatBytes(file.size)}</span>
                 {file.durationMs ? <span>· {file.durationMs} ms</span> : null}
+                {file.executedBy ? (
+                  <span className="executed-by-chip" title={`执行节点：${file.executedBy}`}>
+                    · {file.executedBy === "本机" ? "本机引擎" : `协同 · ${file.executedBy}`}
+                  </span>
+                ) : null}
                 {file.output ? (
                   <>
                     <span>·</span>

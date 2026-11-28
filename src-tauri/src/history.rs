@@ -15,27 +15,52 @@
 //!
 //! 启动时若发现旧版的 history.jsonl，做一次性导入并重命名为 history.jsonl.imported。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection};
 use tracing::warn;
+use uuid::Uuid;
 
 use crate::state::TaskStatusResponse;
 
 const SQLITE_FILE: &str = "history.sqlite";
 const LEGACY_JSONL_FILE: &str = "history.jsonl";
 const MAX_RETURN: usize = 500;
+pub const MAX_HISTORY_ROWS: usize = 5_000;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryStatusCounts {
+  pub completed: usize,
+  pub failed: usize,
+  pub cancelled: usize,
+}
 
 pub struct HistoryStore {
   conn: Option<Mutex<Connection>>,
+  max_rows: usize,
 }
 
 impl HistoryStore {
   pub fn new() -> Self {
     let Some(path) = data_dir().map(|d| d.join(SQLITE_FILE)) else {
-      return Self { conn: None };
+      return Self {
+        conn: None,
+        max_rows: MAX_HISTORY_ROWS,
+      };
     };
+    Self::open_internal(path, MAX_HISTORY_ROWS, true)
+  }
+
+  pub fn with_path(path: PathBuf) -> Self {
+    Self::open_internal(path, MAX_HISTORY_ROWS, false)
+  }
+
+  pub fn with_path_and_cap(path: PathBuf, max_rows: usize) -> Self {
+    Self::open_internal(path, max_rows.max(1), false)
+  }
+
+  fn open_internal(path: PathBuf, max_rows: usize, migrate_legacy: bool) -> Self {
     if let Some(parent) = path.parent() {
       let _ = std::fs::create_dir_all(parent);
     }
@@ -43,58 +68,138 @@ impl HistoryStore {
       Ok(c) => c,
       Err(err) => {
         warn!("history open failed: {}", err);
-        return Self { conn: None };
+        return Self {
+          conn: None,
+          max_rows,
+        };
       }
     };
     if let Err(err) = init_schema(&conn) {
       warn!("history schema init failed: {}", err);
-      return Self { conn: None };
+      return Self {
+        conn: None,
+        max_rows,
+      };
     }
 
-    if let Some(parent) = path.parent() {
-      let legacy = parent.join(LEGACY_JSONL_FILE);
-      if legacy.is_file() {
-        match import_jsonl(&conn, &legacy) {
-          Ok(count) => {
-            tracing::info!("history: 导入 {} 条遗留 jsonl 记录", count);
-            let archived = parent.join(format!("{}.imported", LEGACY_JSONL_FILE));
-            let _ = std::fs::rename(&legacy, archived);
+    if migrate_legacy {
+      if let Some(parent) = path.parent() {
+        let legacy = parent.join(LEGACY_JSONL_FILE);
+        if legacy.is_file() {
+          match import_jsonl(&conn, &legacy) {
+            Ok(count) => {
+              tracing::info!("history: 导入 {} 条遗留 jsonl 记录", count);
+              let archived = parent.join(format!("{}.imported", LEGACY_JSONL_FILE));
+              let _ = std::fs::rename(&legacy, archived);
+            }
+            Err(err) => warn!("legacy jsonl import failed: {}", err),
           }
-          Err(err) => warn!("legacy jsonl import failed: {}", err),
         }
       }
     }
 
     Self {
       conn: Some(Mutex::new(conn)),
+      max_rows,
     }
   }
 
-  pub async fn append(&self, entry: &TaskStatusResponse) {
-    let Some(conn) = self.conn.as_ref() else {
-      return;
-    };
-    let payload = match serde_json::to_string(entry) {
-      Ok(s) => s,
-      Err(err) => {
-        warn!("history serialize failed: {}", err);
-        return;
-      }
-    };
-    let conn = conn.lock().unwrap();
-    let result = conn.execute(
+  pub async fn append(&self, entry: &TaskStatusResponse) -> anyhow::Result<()> {
+    let connection = self.conn.as_ref().ok_or_else(|| anyhow::anyhow!("历史数据库不可用"))?;
+    let payload = serde_json::to_string(entry)?;
+    let conn = connection.lock().unwrap();
+    conn.execute(
       "INSERT OR REPLACE INTO tasks (task_id, status, started_at, payload)
        VALUES (?1, ?2, ?3, ?4)",
-      params![
-        entry.task_id,
-        entry.status.as_str(),
-        entry.started_at,
-        payload
-      ],
-    );
-    if let Err(err) = result {
-      warn!("history append failed: {}", err);
+      params![entry.task_id, entry.status.as_str(), entry.started_at, payload],
+    )?;
+    prune_excess_rows(&conn, self.max_rows);
+    Ok(())
+  }
+
+  pub async fn get(&self, task_id: Uuid) -> Option<TaskStatusResponse> {
+    let Some(conn) = self.conn.as_ref() else {
+      return None;
+    };
+    let id_str = task_id.to_string();
+    let conn = conn.lock().unwrap();
+    let payload: Option<String> = conn
+      .query_row(
+        "SELECT payload FROM tasks WHERE task_id = ?1",
+        params![id_str],
+        |row| row.get(0),
+      )
+      .ok();
+    payload.and_then(|raw| serde_json::from_str::<TaskStatusResponse>(&raw).ok())
+  }
+
+  pub async fn status_counts(&self) -> HistoryStatusCounts {
+    let Some(conn) = self.conn.as_ref() else {
+      return HistoryStatusCounts::default();
+    };
+    let conn = conn.lock().unwrap();
+    let mut counts = HistoryStatusCounts::default();
+    let Ok(mut stmt) = conn.prepare("SELECT status, COUNT(*) FROM tasks GROUP BY status") else {
+      return counts;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+      Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    }) else {
+      return counts;
+    };
+    for (status, count) in rows.flatten() {
+      let n = count.max(0) as usize;
+      match status.as_str() {
+        "completed" => counts.completed = n,
+        "failed" => counts.failed = n,
+        "cancelled" => counts.cancelled = n,
+        _ => {}
+      }
     }
+    counts
+  }
+
+  /// 检查规范化后的文件路径是否曾作为历史任务的转换产物登记过。
+  pub async fn contains_output_file(&self, canonical: &Path) -> bool {
+    let Some(conn) = self.conn.as_ref() else {
+      return false;
+    };
+    let target_name = canonical.file_name();
+    let payloads: Vec<String> = {
+      let conn = conn.lock().unwrap();
+      let Ok(mut stmt) = conn.prepare("SELECT payload FROM tasks ORDER BY started_at DESC") else {
+        return false;
+      };
+      let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return false;
+      };
+      rows.flatten().collect()
+    };
+
+    for raw in payloads {
+      let Ok(task) = serde_json::from_str::<TaskStatusResponse>(&raw) else {
+        continue;
+      };
+      let Some(results) = task.results else {
+        continue;
+      };
+      for item in results {
+        let Some(output) = item.published_output() else {
+          continue;
+        };
+        let candidate = PathBuf::from(output);
+        // 先在内存中比对文件名，避免对不相关的历史条目发起磁盘 canonicalize 系统调用。
+        if target_name.is_some() && candidate.file_name() != target_name {
+          continue;
+        }
+        if let Ok(canon) = candidate.canonicalize() {
+          if strip_unc(canon) == canonical {
+            return true;
+          }
+        }
+      }
+    }
+    false
   }
 
   pub async fn recent(
@@ -181,6 +286,34 @@ fn import_jsonl(conn: &Connection, path: &std::path::Path) -> rusqlite::Result<u
   Ok(count)
 }
 
+fn prune_excess_rows(conn: &Connection, max_rows: usize) {
+  let count = conn
+    .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get::<_, i64>(0))
+    .unwrap_or(0) as usize;
+  if count <= max_rows {
+    return;
+  }
+  if let Err(err) = conn.execute(
+    "DELETE FROM tasks WHERE task_id NOT IN (
+       SELECT task_id FROM tasks ORDER BY started_at DESC, rowid DESC LIMIT ?1
+     )",
+    params![max_rows as i64],
+  ) {
+    warn!("history prune failed: {}", err);
+  }
+}
+
+fn strip_unc(path: PathBuf) -> PathBuf {
+  let s = path.display().to_string();
+  if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+    return PathBuf::from(format!(r"\\{}", rest));
+  }
+  if let Some(rest) = s.strip_prefix(r"\\?\") {
+    return PathBuf::from(rest);
+  }
+  path
+}
+
 fn data_dir() -> Option<PathBuf> {
   if !cfg!(target_os = "windows") {
     if let Some(home) = std::env::var_os("HOME") {
@@ -189,4 +322,90 @@ fn data_dir() -> Option<PathBuf> {
   }
   let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("LOCALAPPDATA"))?;
   Some(PathBuf::from(base).join("com.wordtopdf.converter"))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::state::{FileResult, TaskState};
+
+  fn sample_entry(id: Uuid, status: TaskState, started_at: &str, output: Option<String>) -> TaskStatusResponse {
+    TaskStatusResponse {
+      task_id: id.to_string(),
+      status,
+      progress: 100,
+      current_file: None,
+      total_files: 1,
+      completed_files: 1,
+      results: output.map(|out| {
+        vec![FileResult {
+          file: "doc.docx".to_string(),
+          status: "success".to_string(),
+          output: Some(out),
+          size: Some(128),
+          duration_ms: Some(42),
+          error: None,
+          error_code: None,
+          executed_by: None,
+        }]
+      }),
+      error: None,
+      error_code: None,
+      started_at: started_at.to_string(),
+    }
+  }
+
+  #[tokio::test]
+  async fn supports_primary_key_lookup_counts_output_check_and_cap_pruning() {
+    let dir = std::env::temp_dir().join(format!("alexpdf-history-test-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdf_path = dir.join("custom-out.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n").unwrap();
+    let canonical_pdf = strip_unc(pdf_path.canonicalize().unwrap());
+
+    let db_path = dir.join("history.sqlite");
+    let store = HistoryStore::with_path_and_cap(db_path, 3);
+
+    let id1 = Uuid::new_v4();
+    let id2 = Uuid::new_v4();
+    let id3 = Uuid::new_v4();
+    let id4 = Uuid::new_v4();
+
+    store
+      .append(&sample_entry(id1, TaskState::Completed, "2026-01-01T00:00:01+08:00", None))
+      .await.unwrap();
+    store
+      .append(&sample_entry(id2, TaskState::Failed, "2026-01-01T00:00:02+08:00", None))
+      .await.unwrap();
+    store
+      .append(&sample_entry(
+        id3,
+        TaskState::Completed,
+        "2026-01-01T00:00:03+08:00",
+        Some(pdf_path.display().to_string()),
+      ))
+      .await.unwrap();
+    store
+      .append(&sample_entry(id4, TaskState::Cancelled, "2026-01-01T00:00:04+08:00", None))
+      .await.unwrap();
+
+    // 超过容量上限 3 后，最早的 id1 应被自动裁剪，最新的 3 条保留。
+    assert!(store.get(id1).await.is_none());
+    assert!(store.get(id2).await.is_some());
+    assert!(store.get(id3).await.is_some());
+    assert!(store.get(id4).await.is_some());
+
+    let counts = store.status_counts().await;
+    assert_eq!(
+      counts,
+      HistoryStatusCounts {
+        completed: 1,
+        failed: 1,
+        cancelled: 1,
+      }
+    );
+
+    assert!(store.contains_output_file(&canonical_pdf).await);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
 }

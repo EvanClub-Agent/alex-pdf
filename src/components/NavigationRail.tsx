@@ -8,13 +8,14 @@ import {
   Link2,
   Loader2,
   Menu,
+  Network,
   Plus,
   Settings,
   XCircle
 } from "lucide-react";
 import type { TaskStatusResponse } from "../types";
 
-export type NavKey = "workspace" | "history" | "diagnostics" | "settings";
+export type NavKey = "workspace" | "cluster" | "history" | "diagnostics" | "settings";
 export type ComposerMode = "local" | "url" | "batch";
 
 type NavigationRailProps = {
@@ -28,6 +29,8 @@ type NavigationRailProps = {
   recentTasks: TaskStatusResponse[];
   serverOk: boolean;
   port: number;
+  onlinePeersCount?: number;
+  sharingActive?: boolean;
 };
 
 const modeItems: Array<{
@@ -58,7 +61,9 @@ export function NavigationRail({
   onChangeNav,
   recentTasks,
   serverOk,
-  port
+  port,
+  onlinePeersCount = 0,
+  sharingActive = false
 }: NavigationRailProps) {
   return (
     <aside className={clsx("gemini-sidebar", collapsed && "collapsed")} aria-label="主导航">
@@ -154,6 +159,27 @@ export function NavigationRail({
       </div>
 
       <div className="sidebar-bottom">
+        <button
+          type="button"
+          className={clsx("sidebar-item", active === "cluster" && "active")}
+          onClick={() => onChangeNav("cluster")}
+          title={collapsed ? "局域网算力" : undefined}
+        >
+          <span className="sidebar-item-icon">
+            <Network size={18} />
+          </span>
+          {!collapsed ? (
+            <>
+              <span className="sidebar-item-label">局域网算力</span>
+              {onlinePeersCount > 0 || sharingActive ? (
+                <span className="sidebar-peer-badge">
+                  {onlinePeersCount > 0 ? `${onlinePeersCount} 台在线` : "已共享"}
+                </span>
+              ) : null}
+            </>
+          ) : null}
+        </button>
+
         <button
           type="button"
           className={clsx("sidebar-item", active === "history" && "active")}

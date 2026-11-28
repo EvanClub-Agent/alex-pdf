@@ -168,6 +168,26 @@ fn read_token_from_config() -> Option<String> {
     .api_token
 }
 
+fn is_loopback_base_url(base_url: &str) -> bool {
+  reqwest::Url::parse(base_url)
+    .ok()
+    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+    .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]"))
+}
+
+/// 当调用本机服务且用户传入相对路径（如 `-o ./pdfs`）时，自动拼接当前工作目录转为绝对路径，
+/// 满足服务端对 `output_folder` 必须为绝对路径的校验要求。
+fn resolve_output_dir_arg(dir: Option<&Path>, base_url: &str) -> anyhow::Result<Option<String>> {
+  let Some(dir) = dir else {
+    return Ok(None);
+  };
+  if dir.is_absolute() || !is_loopback_base_url(base_url) {
+    return Ok(Some(dir.display().to_string()));
+  }
+  let abs = std::env::current_dir()?.join(dir);
+  Ok(Some(abs.display().to_string()))
+}
+
 fn cmd_convert(
   client: &Client,
   base_url: &str,
@@ -177,13 +197,13 @@ fn cmd_convert(
   engine: Option<&str>,
   json_mode: bool,
 ) -> anyhow::Result<()> {
-  // multipart：file 字段 + output_name；output_dir 通过 query 不可，需走 server 端默认或先
-  // 设定全局默认。这里只支持服务端默认 / 自定义文件名。
-  let _ = output_dir; // 保留参数以备将来用 (multipart 没法传 output_folder 给单文件路径)
   let mut form = multipart::Form::new();
   form = form.file("file", file)?;
   if let Some(n) = name {
     form = form.text("output_name", n.to_string());
+  }
+  if let Some(folder) = resolve_output_dir_arg(output_dir, base_url)? {
+    form = form.text("output_folder", folder);
   }
   let mut url = format!("{}/api/convert?async=false", base_url);
   if let Some(e) = engine {
@@ -205,8 +225,8 @@ fn cmd_batch(
   for f in files {
     form = form.file("files", f)?;
   }
-  if let Some(d) = output_dir {
-    form = form.text("output_folder", d.display().to_string());
+  if let Some(folder) = resolve_output_dir_arg(output_dir, base_url)? {
+    form = form.text("output_folder", folder);
   }
   let mut url = format!("{}/api/convert-batch?async=false", base_url);
   if let Some(e) = engine {
@@ -224,10 +244,11 @@ fn cmd_url(
   name: Option<&str>,
   json_mode: bool,
 ) -> anyhow::Result<()> {
+  let output_folder = resolve_output_dir_arg(output_dir, base_url)?;
   let body = serde_json::json!({
     "url": url,
     "output_name": name,
-    "output_folder": output_dir.map(|p| p.display().to_string()),
+    "output_folder": output_folder,
   });
   let resp = client
     .post(format!("{}/api/convert-from-url?async=false", base_url))
@@ -244,9 +265,10 @@ fn cmd_batch_url(
   output_dir: Option<&Path>,
   json_mode: bool,
 ) -> anyhow::Result<()> {
+  let output_folder = resolve_output_dir_arg(output_dir, base_url)?;
   let body = serde_json::json!({
     "urls": urls,
-    "output_folder": output_dir.map(|p| p.display().to_string()),
+    "output_folder": output_folder,
   });
   let resp = client
     .post(format!("{}/api/convert-batch-from-urls?async=false", base_url))
@@ -314,4 +336,25 @@ fn emit(json_mode: bool, body: String) -> anyhow::Result<()> {
     }
   }
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn resolves_relative_output_dir_to_absolute_for_loopback_server() {
+    let resolved = resolve_output_dir_arg(Some(Path::new("./pdfs")), "http://127.0.0.1:24568")
+      .unwrap()
+      .unwrap();
+    assert!(Path::new(&resolved).is_absolute());
+  }
+
+  #[test]
+  fn preserves_explicit_path_for_remote_server() {
+    let resolved = resolve_output_dir_arg(Some(Path::new("D:\\out")), "https://pdf.internal.local")
+      .unwrap()
+      .unwrap();
+    assert_eq!(resolved, "D:\\out");
+  }
 }
