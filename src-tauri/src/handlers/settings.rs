@@ -65,48 +65,16 @@ pub async fn update_settings(Json(payload): Json<UpdateSettingsRequest>) -> impl
         .into_response();
     }
 
-    let mut current = settings::read_desktop_settings();
-    current.conversion_timeout_secs = secs;
-    if let Err(err) = settings::write_desktop_settings(&current) {
-      return (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(UpdateSettingsErrorResponse {
-          success: false,
-          message: err.to_string(),
-        }),
-      )
-        .into_response();
-    }
   }
-
-  if let Some(strategy) = payload.output_collision_strategy {
-    let mut current = settings::read_desktop_settings();
-    current.output_collision_strategy = strategy;
-    if let Err(err) = settings::write_desktop_settings(&current) {
-      return (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(UpdateSettingsErrorResponse {
-          success: false,
-          message: err.to_string(),
-        }),
-      )
-        .into_response();
-    }
-  }
-
-  if let Some(folders) = payload.watch_folders {
-    let mut current = settings::read_desktop_settings();
-    current.watch_folders = folders;
-    if let Err(err) = settings::write_desktop_settings(&current) {
-      return (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(UpdateSettingsErrorResponse {
-          success: false,
-          message: err.to_string(),
-        }),
-      )
-        .into_response();
-    }
+  if let Err(err) = settings::modify_desktop_settings(|current| {
+    if let Some(secs) = payload.conversion_timeout_secs { current.conversion_timeout_secs = secs; }
+    if let Some(strategy) = payload.output_collision_strategy { current.output_collision_strategy = strategy; }
+    if let Some(folders) = payload.watch_folders { current.watch_folders = folders; }
+  }) {
+    return (
+      StatusCode::INTERNAL_SERVER_ERROR,
+      Json(UpdateSettingsErrorResponse { success: false, message: err.to_string() }),
+    ).into_response();
   }
 
   Json(build_response()).into_response()

@@ -8,11 +8,12 @@ use axum::{
   extract::{Path as AxumPath, Query, State},
   http::{header, StatusCode},
   response::IntoResponse,
-  Json,
+  Extension, Json,
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
 
+use crate::gateway::CallerScope;
 use crate::state::AppState;
 
 use super::convert::ErrorResponse;
@@ -23,6 +24,9 @@ pub struct ResultQuery {
   pub index: Option<usize>,
   /// 缺省 attachment（强制下载），传 inline 在浏览器内联预览。
   pub disposition: Option<String>,
+  /// 网关模式下可选 `cleanup=true`，成功读取 PDF 后立即清理网关暂存缓存文件。
+  #[serde(default)]
+  pub cleanup: bool,
 }
 
 #[utoipa::path(
@@ -41,6 +45,7 @@ pub struct ResultQuery {
   )
 )]
 pub async fn get_result(
+  Extension(scope): Extension<CallerScope>,
   AxumPath(task_id): AxumPath<String>,
   Query(query): Query<ResultQuery>,
   State(state): State<Arc<AppState>>,
@@ -49,7 +54,7 @@ pub async fn get_result(
     .map_err(|_| reject(StatusCode::BAD_REQUEST, "无效的 task_id"))?;
 
   let task = state
-    .resolve_task(id)
+    .resolve_task(id, scope)
     .await
     .ok_or_else(|| reject(StatusCode::NOT_FOUND, "任务不存在"))?;
 
@@ -71,6 +76,10 @@ pub async fn get_result(
   let canonical = path
     .canonicalize()
     .map_err(|_| reject(StatusCode::NOT_FOUND, "文件不存在或已被移动"))?;
+  let in_task_spool = state.gateway.is_task_output(id, &canonical);
+  if scope == CallerScope::LanGateway && !in_task_spool {
+    return Err(reject(StatusCode::FORBIDDEN, "产物不在该网关任务的暂存目录"));
+  }
   let canonical = strip_unc(canonical);
 
   // 任务记录本身来自受信任的内存状态或本地 SQLite 历史表，额外确认文件扩展名为 pdf 即可放行，
@@ -86,6 +95,13 @@ pub async fn get_result(
   let data = tokio::fs::read(&canonical)
     .await
     .map_err(|err| reject(StatusCode::NOT_FOUND, &format!("读取失败: {}", err)))?;
+
+  if query.cleanup && in_task_spool {
+    let _ = tokio::fs::remove_file(&canonical).await;
+    if let Some(parent) = canonical.parent() {
+      let _ = tokio::fs::remove_dir(parent).await;
+    }
+  }
 
   let file_name = canonical
     .file_name()
@@ -176,7 +192,7 @@ mod tests {
 
     // 旧版将单文件跳过记为 completed，且在文件项中保存了原有 PDF 的真实路径。
     let id = Uuid::new_v4();
-    let mut task = crate::state::TaskInfo::new(id, 1);
+    let mut task = crate::state::TaskInfo::new(id, 1, CallerScope::LocalControl);
     task.completed_files = 1;
     task.results.push(FileResult {
       file: "existing.docx".into(),
@@ -189,12 +205,13 @@ mod tests {
       executed_by: None,
     });
     task.finalize(0);
-    store.append(&task.to_response()).await.unwrap();
+    store.append(&task.to_response(), CallerScope::LocalControl).await.unwrap();
     assert!(!store.contains_output_file(&strip_unc(pdf.canonicalize().unwrap())).await);
 
     let response = get_result(
+      Extension(CallerScope::LocalControl),
       AxumPath(id.to_string()),
-      Query(ResultQuery { index: None, disposition: None }),
+      Query(ResultQuery { index: None, disposition: None, cleanup: false }),
       State(Arc::new(AppState::with_history(store))),
     ).await.into_response();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -231,16 +248,18 @@ mod tests {
         error: None,
         error_code: None,
         started_at: "2026-01-01T00:00:00+08:00".to_string(),
-      })
+      }, CallerScope::LocalControl)
       .await.unwrap();
 
     // 模拟重启或内存淘汰：DashMap 为空，仅 SQLite 存有历史。
     let state = Arc::new(AppState::with_history(store));
     let response = get_result(
+      Extension(CallerScope::LocalControl),
       AxumPath(task_id.to_string()),
       Query(ResultQuery {
         index: None,
         disposition: None,
+        cleanup: false,
       }),
       State(state),
     )

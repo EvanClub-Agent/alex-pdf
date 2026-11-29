@@ -8,7 +8,7 @@ use axum::{
   extract::State,
   http::{header, StatusCode},
   response::{IntoResponse, Response},
-  Json,
+  Extension, Json,
 };
 use futures_util::StreamExt;
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
@@ -18,6 +18,7 @@ use tracing::{error, warn};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::cluster::types::{LocalIngressJob, RoutedConversionOutput};
+use crate::gateway::CallerScope;
 use crate::output::PdfOutput;
 use crate::http_server::MAX_FILE_SIZE;
 use crate::settings::{self, CollisionStrategy};
@@ -60,6 +61,7 @@ pub struct BatchConvertResponse {
   pub failed: usize,
   #[schema(value_type = Option<u64>)]
   pub duration_ms: Option<u128>,
+  /// 每个结果按原始提交顺序排列，包括失败与跳过的文件。
   pub results: Option<Vec<FileResult>>,
   pub message: String,
 }
@@ -93,7 +95,7 @@ type BinaryHandlerResult = Result<Response, ApiError>;
 
 struct UploadedFile {
   original_name: String,
-  path: PathBuf,
+  path: tempfile::TempPath,
 }
 
 #[utoipa::path(
@@ -111,6 +113,7 @@ struct UploadedFile {
 pub async fn convert_from_url(
   State(state): State<Arc<AppState>>,
   Query(query): Query<ConvertQuery>,
+  Extension(scope): Extension<CallerScope>,
   Json(payload): Json<ConvertFromUrlRequest>,
 ) -> BinaryHandlerResult {
   let url = payload.url.trim().to_string();
@@ -128,6 +131,7 @@ pub async fn convert_from_url(
   convert_uploaded_single(
     state,
     query,
+    scope,
     uploaded,
     payload.output_name,
     payload.output_folder,
@@ -152,6 +156,7 @@ pub async fn convert_from_url(
 pub async fn convert_single(
   State(state): State<Arc<AppState>>,
   Query(query): Query<ConvertQuery>,
+  Extension(scope): Extension<CallerScope>,
   mut multipart: Multipart,
 ) -> BinaryHandlerResult {
   let mut output_name: Option<String> = None;
@@ -194,6 +199,7 @@ pub async fn convert_single(
   convert_uploaded_single(
     state,
     query,
+    scope,
     uploaded,
     output_name,
     output_folder,
@@ -217,6 +223,7 @@ pub async fn convert_single(
 pub async fn convert_batch_from_urls(
   State(state): State<Arc<AppState>>,
   Query(query): Query<ConvertQuery>,
+  Extension(scope): Extension<CallerScope>,
   Json(payload): Json<ConvertBatchFromUrlsRequest>,
 ) -> HandlerResult<BatchConvertResponse> {
   let urls = payload
@@ -237,18 +244,26 @@ pub async fn convert_batch_from_urls(
   }
 
   let total_files = urls.len();
-  let task_id = state.create_task(total_files);
+  let task_id = state.create_task(total_files, scope);
   if let Some(webhook) = payload.webhook_url.as_ref() {
     state.update_task(task_id, |t| t.webhook_url = Some(webhook.clone()));
   }
+
+  let effective_folder = if scope == CallerScope::LanGateway {
+    let dir = task_output_dir(&state, task_id, scope, None)?;
+    Some(dir.display().to_string())
+  } else {
+    payload.output_folder
+  };
 
   if query.r#async {
     spawn_batch_from_urls_task(
       state.clone(),
       task_id,
       urls,
-      payload.output_folder,
+      effective_folder,
       query.engine,
+      collision_strategy(scope),
     );
 
     return Ok(Json(BatchConvertResponse {
@@ -264,7 +279,8 @@ pub async fn convert_batch_from_urls(
   }
 
   let results =
-    download_and_convert_many(&state, task_id, urls, payload.output_folder, query.engine).await?;
+    download_and_convert_many(&state, task_id, urls, effective_folder, query.engine, collision_strategy(scope)).await
+      .inspect_err(|err| record_task_failure(&state, task_id, err))?;
   let (succeeded, failed) = summarize_results(&results);
 
   state.update_task(task_id, |task| {
@@ -303,6 +319,7 @@ pub async fn convert_batch_from_urls(
 pub async fn convert_batch(
   State(state): State<Arc<AppState>>,
   Query(query): Query<ConvertQuery>,
+  Extension(scope): Extension<CallerScope>,
   mut multipart: Multipart,
 ) -> HandlerResult<BatchConvertResponse> {
   let mut output_folder: Option<String> = None;
@@ -332,29 +349,14 @@ pub async fn convert_batch(
     ));
   }
 
-  let kind = match detect_batch_kind(&files) {
-    Ok(k) => k,
-    Err(err) => {
-      cleanup_uploaded_files(&files).await;
-      return Err(err);
-    }
-  };
-  if let Err(err) = ensure_cluster_or_local_capable(&state, kind, query.engine) {
-    cleanup_uploaded_files(&files).await;
-    return Err(err);
-  }
-  let output_dir = match output_dir_from_input(output_folder) {
-    Ok(d) => d,
-    Err(err) => {
-      cleanup_uploaded_files(&files).await;
-      return Err(err);
-    }
-  };
+  let kind = detect_batch_kind(&files)?;
+  ensure_cluster_or_local_capable(&state, kind, query.engine)?;
   let total_files = files.len();
-  let task_id = state.create_task(total_files);
+  let task_id = state.create_task(total_files, scope);
+  let output_dir = task_output_dir(&state, task_id, scope, output_folder)?;
 
   if query.r#async {
-    spawn_batch_task(state.clone(), task_id, kind, query.engine, files, output_dir);
+    spawn_batch_task(state.clone(), task_id, kind, query.engine, files, output_dir, collision_strategy(scope));
 
     return Ok(Json(BatchConvertResponse {
       success: true,
@@ -368,7 +370,7 @@ pub async fn convert_batch(
     }));
   }
 
-  let results = convert_many(&state, task_id, kind, query.engine, files, output_dir).await;
+  let results = convert_many(&state, task_id, kind, query.engine, files, output_dir, collision_strategy(scope)).await;
   let (succeeded, failed) = summarize_results(&results);
 
   state.update_task(task_id, |task| {
@@ -402,46 +404,44 @@ enum SingleResponseMode {
 async fn convert_uploaded_single(
   state: Arc<AppState>,
   query: ConvertQuery,
+  scope: CallerScope,
   file: UploadedFile,
   output_name: Option<String>,
   output_folder: Option<String>,
   webhook_url: Option<String>,
   messages: (&str, &str),
 ) -> BinaryHandlerResult {
-  let prepare = || {
+  let precheck = || {
     let kind = document_kind_from_name(&file.original_name)?;
     ensure_cluster_or_local_capable(&state, kind, query.engine)?;
-    let output_dir = output_dir_from_input(output_folder)?;
     let output_file_name = output_name
       .as_deref()
       .and_then(sanitize_file_name)
       .map(normalize_output_name)
       .unwrap_or_else(|| default_output_name(&file.original_name));
     let mode = single_response_mode(&query)?;
-    Ok((kind, output_dir.join(output_file_name), mode))
+    Ok((kind, output_file_name, mode))
   };
-  let (kind, output_path, mode) = match prepare() {
-    Ok(prepared) => prepared,
-    Err(err) => {
-      let _ = tokio::fs::remove_file(&file.path).await;
-      return Err(err);
-    }
-  };
+  let (kind, output_file_name, mode) = precheck()?;
+  let task_id = state.create_task(1, scope);
+  let output_dir = task_output_dir(&state, task_id, scope, output_folder)?;
+  let output_path = output_dir.join(output_file_name);
+  let strategy = collision_strategy(scope);
 
-  let task_id = state.create_task(1);
   state.update_task(task_id, |task| task.webhook_url = webhook_url);
   let job = LocalIngressJob {
     kind,
     engine: query.engine,
     original_name: file.original_name,
-    input_path: file.path,
+    input_path: file.path.to_path_buf(),
     output_path,
     cancel: state.get_cancel_flag(task_id),
   };
-  submit_single_task(
-    state, task_id, job, settings::read_collision_strategy(), mode, messages,
-  )
-  .await
+  let response = submit_single_task(state.clone(), task_id, job, strategy, mode, messages, file.path).await;
+  if scope == CallerScope::LanGateway && matches!(query.response.as_deref(), Some("file")) {
+    let _ = tokio::fs::remove_dir_all(state.gateway.spool_root().join(task_id.to_string())).await;
+  }
+  response
 }
 
 async fn submit_single_task(
@@ -451,9 +451,13 @@ async fn submit_single_task(
   strategy: CollisionStrategy,
   mode: SingleResponseMode,
   (pending_message, success_message): (&str, &str),
+  upload: tempfile::TempPath,
 ) -> BinaryHandlerResult {
   let input_name = job.original_name.clone();
-  let conversion = run_single_task(state, task_id, job, strategy);
+  let conversion = async move {
+    let _upload = upload;
+    run_single_task(state, task_id, job, strategy).await
+  };
   if matches!(mode, SingleResponseMode::Async) {
     tokio::spawn(conversion);
     return Ok(Json(SingleConvertResponse {
@@ -502,9 +506,10 @@ fn spawn_batch_task(
   engine: Option<Engine>,
   files: Vec<UploadedFile>,
   output_dir: PathBuf,
+  strategy: CollisionStrategy,
 ) {
   tokio::spawn(async move {
-    let results = convert_many(&state, task_id, kind, engine, files, output_dir).await;
+    let results = convert_many(&state, task_id, kind, engine, files, output_dir, strategy).await;
     let (_succeeded, failed) = summarize_results(&results);
     state.update_task(task_id, |task| {
       task.results = results;
@@ -520,9 +525,10 @@ fn spawn_batch_from_urls_task(
   urls: Vec<String>,
   output_folder: Option<String>,
   engine: Option<Engine>,
+  strategy: CollisionStrategy,
 ) {
   tokio::spawn(async move {
-    match download_and_convert_many(&state, task_id, urls, output_folder, engine).await {
+    match download_and_convert_many(&state, task_id, urls, output_folder, engine, strategy).await {
       Ok(results) => {
         let (_succeeded, failed) = summarize_results(&results);
         state.update_task(task_id, |task| {
@@ -546,6 +552,7 @@ async fn download_and_convert_many(
   urls: Vec<String>,
   output_folder: Option<String>,
   engine: Option<Engine>,
+  strategy: CollisionStrategy,
 ) -> ServiceResult<Vec<FileResult>> {
   state.update_task(task_id, |task| {
     task.status = TaskState::Processing;
@@ -558,35 +565,13 @@ async fn download_and_convert_many(
       task.current_file = Some(format!("下载中: {}", url));
     });
 
-    match download_remote_file(&url).await {
-      Ok(file) => files.push(file),
-      Err(err) => {
-        cleanup_uploaded_files(&files).await;
-        return Err(err);
-      }
-    }
+    files.push(download_remote_file(&url).await?);
   }
+  let kind = detect_batch_kind(&files)?;
+  ensure_cluster_or_local_capable(state, kind, engine)?;
+  let output_dir = output_dir_from_input(output_folder)?;
 
-  let kind = match detect_batch_kind(&files) {
-    Ok(kind) => kind,
-    Err(err) => {
-      cleanup_uploaded_files(&files).await;
-      return Err(err);
-    }
-  };
-  if let Err(err) = ensure_cluster_or_local_capable(state, kind, engine) {
-    cleanup_uploaded_files(&files).await;
-    return Err(err);
-  }
-  let output_dir = match output_dir_from_input(output_folder) {
-    Ok(d) => d,
-    Err(err) => {
-      cleanup_uploaded_files(&files).await;
-      return Err(err);
-    }
-  };
-
-  Ok(convert_many(state, task_id, kind, engine, files, output_dir).await)
+  Ok(convert_many(state, task_id, kind, engine, files, output_dir, strategy).await)
 }
 
 async fn convert_many(
@@ -596,33 +581,31 @@ async fn convert_many(
   engine: Option<Engine>,
   files: Vec<UploadedFile>,
   output_dir: PathBuf,
+  strategy: CollisionStrategy,
 ) -> Vec<FileResult> {
   state.update_task(task_id, |task| {
     task.status = TaskState::Processing;
   });
 
-  let strategy = settings::read_collision_strategy();
   let mut items = Vec::new();
   let mut outputs = Vec::new();
   let mut results = Vec::new();
-  for file in files {
+  for (index, file) in files.into_iter().enumerate() {
     let target = output_dir.join(default_output_name(&file.original_name));
     match PdfOutput::prepare(&target, strategy) {
       Ok(Some(output)) => {
         items.push(BatchItem {
           file_name: file.original_name,
-          input: file.path,
+          input: file.path.to_path_buf(),
           output: output.staging.to_path_buf(),
         });
-        outputs.push(output);
+        outputs.push((index, output, file.path));
       }
       Ok(None) => {
-        let _ = tokio::fs::remove_file(file.path).await;
-        results.push(skipped_file(file.original_name));
+        results.push((index, skipped_file(file.original_name)));
       }
       Err(err) => {
-        let _ = tokio::fs::remove_file(file.path).await;
-        results.push(failed_file(file.original_name, err.into()));
+        results.push((index, failed_file(file.original_name, err.into())));
       }
     }
   }
@@ -688,17 +671,17 @@ async fn convert_many(
     session.close().await;
     outcomes
   };
-  for ((item, outcome), output) in outcomes.into_iter().zip(outputs) {
-    let _ = tokio::fs::remove_file(item.input).await;
+  for ((item, outcome), (index, output, _upload)) in outcomes.into_iter().zip(outputs) {
     let name = item.file_name;
     let result = finish_output(&name, output, outcome);
-    results.push(result.unwrap_or_else(|err| failed_file(name, err)));
+    results.push((index, result.unwrap_or_else(|err| failed_file(name, err))));
   }
   state.update_task(task_id, |t| {
     t.completed_files = results.len();
     t.progress = 100;
   });
-  results
+  results.sort_unstable_by_key(|(index, _)| *index);
+  results.into_iter().map(|(_, result)| result).collect()
 }
 
 fn failed_file(file: String, err: ConversionError) -> FileResult {
@@ -770,14 +753,12 @@ async fn run_single_task(
   strategy: CollisionStrategy,
 ) -> ServiceResult<FileResult> {
   let file_name = job.original_name.clone();
-  let cleanup_path = job.input_path.clone();
   state.update_task(task_id, |task| {
     task.status = TaskState::Processing;
     task.current_file = Some(file_name.clone());
   });
 
   let result = dispatch_file(&state, job, strategy).await;
-  let _ = tokio::fs::remove_file(&cleanup_path).await;
   let result = match result {
     Ok(file) => {
       state.update_task(task_id, |task| task.finalize_single(file.clone()));
@@ -977,18 +958,7 @@ async fn store_uploaded_file(
     ));
   }
 
-  let temp_dir = std::env::temp_dir().join("wps-pdf-upload");
-  tokio::fs::create_dir_all(&temp_dir)
-    .await
-    .map_err(map_io_err)?;
-
-  let sanitized = sanitize_file_name(&file_name).unwrap_or_else(|| "upload.docx".to_string());
-  let temp_name = format!("{}_{}", uuid::Uuid::new_v4(), sanitized);
-  let temp_path = temp_dir.join(temp_name);
-
-  let mut file = tokio::fs::File::create(&temp_path)
-    .await
-    .map_err(map_io_err)?;
+  let (mut file, temp_path) = create_upload(&file_name).await?;
 
   let mut size = 0usize;
   while let Some(chunk) = field.chunk().await.map_err(map_multipart_err)? {
@@ -1063,18 +1033,7 @@ async fn download_remote_file(url: &str) -> ServiceResult<UploadedFile> {
   }
 
   let file_name = resolve_remote_file_name(url, &response)?;
-  let temp_dir = upload_temp_dir();
-  tokio::fs::create_dir_all(&temp_dir)
-    .await
-    .map_err(map_io_err)?;
-
-  let sanitized = sanitize_file_name(&file_name).unwrap_or_else(|| "download.docx".to_string());
-  let temp_name = format!("{}_{}", uuid::Uuid::new_v4(), sanitized);
-  let temp_path = temp_dir.join(temp_name);
-
-  let mut file = tokio::fs::File::create(&temp_path)
-    .await
-    .map_err(map_io_err)?;
+  let (mut file, temp_path) = create_upload(&file_name).await?;
 
   let mut size = 0usize;
   let mut stream = response.bytes_stream();
@@ -1100,10 +1059,35 @@ async fn download_remote_file(url: &str) -> ServiceResult<UploadedFile> {
   })
 }
 
-async fn cleanup_uploaded_files(files: &[UploadedFile]) {
-  for file in files {
-    let _ = tokio::fs::remove_file(&file.path).await;
+async fn create_upload(name: &str) -> ServiceResult<(tokio::fs::File, tempfile::TempPath)> {
+  let dir = upload_temp_dir();
+  tokio::fs::create_dir_all(&dir).await.map_err(map_io_err)?;
+  // Office uses the extension to select its input format.
+  let ext = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("");
+  let file = tempfile::Builder::new().suffix(&format!(".{ext}")).tempfile_in(dir).map_err(map_io_err)?;
+  let (file, path) = file.into_parts();
+  Ok((tokio::fs::File::from_std(file), path))
+}
+
+fn record_task_failure(state: &Arc<AppState>, id: uuid::Uuid, err: &ApiError) {
+  state.update_task(id, |task| task.finalize_failed(err.1.message.clone(), "unknown".into()));
+  state.record_history(id);
+}
+
+fn collision_strategy(scope: CallerScope) -> CollisionStrategy {
+  match scope {
+    CallerScope::LanGateway => CollisionStrategy::AutoNumber,
+    CallerScope::LocalControl => settings::read_collision_strategy(),
   }
+}
+
+fn task_output_dir(state: &Arc<AppState>, id: uuid::Uuid, scope: CallerScope, folder: Option<String>) -> ServiceResult<PathBuf> {
+  let dir = if scope == CallerScope::LanGateway {
+    state.gateway.ensure_task_spool_dir(id).map_err(map_io_err)
+  } else {
+    output_dir_from_input(folder)
+  };
+  dir.inspect_err(|err| record_task_failure(state, id, err))
 }
 
 fn resolve_remote_file_name(url: &str, response: &reqwest::Response) -> ServiceResult<String> {
@@ -1283,6 +1267,24 @@ mod tests {
   use super::*;
   use crate::history::HistoryStore;
 
+  #[tokio::test]
+  async fn batch_keeps_submission_order_when_a_later_input_is_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::with_history(Arc::new(HistoryStore::with_path(root.path().join("history.sqlite")))));
+    let id = state.create_task(2, CallerScope::LocalControl);
+    state.request_cancel(id, CallerScope::LocalControl);
+    std::fs::write(root.path().join("second.pdf"), b"existing").unwrap();
+    let files = ["first.docx", "second.docx"].map(|name| UploadedFile {
+      original_name: name.into(),
+      path: tempfile::NamedTempFile::new_in(root.path()).unwrap().into_temp_path(),
+    });
+    let results = convert_many(&state, id, DocumentKind::Word, None, files.into(), root.path().into(), CollisionStrategy::Skip).await;
+    assert_eq!(results[0].file, "first.docx");
+    assert_eq!(results[0].error_code.as_deref(), Some("cancelled"));
+    assert_eq!(results[1].file, "second.docx");
+    assert_eq!(results[1].status, "skipped");
+  }
+
   #[test]
   fn skip_at_publication_discards_staged_pdf_and_its_metadata() {
     let dir = tempfile::tempdir().unwrap();
@@ -1319,7 +1321,7 @@ mod tests {
     std::fs::write(&target, original).unwrap();
 
     for (response, asynchronous) in [("json", false), ("file", false), ("json", true)] {
-      let task_id = state.create_task(1);
+      let task_id = state.create_task(1, CallerScope::LocalControl);
       let input_path = dir.path().join("report.docx");
       std::fs::write(&input_path, b"new document").unwrap();
       let job = LocalIngressJob {
@@ -1337,6 +1339,7 @@ mod tests {
       }).unwrap();
       let reply = submit_single_task(
         state.clone(), task_id, job, CollisionStrategy::Skip, mode, ("已受理", "转换成功"),
+        tempfile::TempPath::try_from_path(input_path.clone()).unwrap(),
       ).await.unwrap();
       let expected_status = if asynchronous { StatusCode::OK } else { StatusCode::CONFLICT };
       assert_eq!(reply.status(), expected_status);
@@ -1356,7 +1359,7 @@ mod tests {
       // 等待终态快照落盘，同时覆盖异步任务以及重启后轮询的结果。
       let task = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-          if let Some(task) = state.history.get(task_id).await {
+          if let Some(task) = state.history.get(task_id, CallerScope::LocalControl).await {
             break task;
           }
           tokio::task::yield_now().await;

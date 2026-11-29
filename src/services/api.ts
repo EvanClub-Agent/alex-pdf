@@ -8,9 +8,11 @@ import type {
   ClusterStatusResponse,
   DesktopSettingsResponse,
   Engine,
+  GatewayStatusResponse,
   HealthResponse,
   PeerNodeView,
   PendingInstallResponse,
+  ReachabilityDiagnosticReport,
   SettingsResponse,
   SingleConvertResponse,
   TaskStatusResponse,
@@ -47,6 +49,21 @@ export async function setApiTokenEnabled(enabled: boolean): Promise<ApiTokenInfo
 
 export async function regenerateApiToken(): Promise<ApiTokenInfo> {
   return invoke<ApiTokenInfo>("regenerate_api_token");
+}
+
+export async function fetchPreview(path: string, signal: AbortSignal): Promise<Blob> {
+  const { data } = await client.get<Blob>("/api/preview", { params: { path }, responseType: "blob", signal });
+  return data;
+}
+
+export async function downloadTaskReport(taskId: string): Promise<void> {
+  const { data } = await client.get<Blob>(`/api/tasks/${encodeURIComponent(taskId)}/report.csv`, { responseType: "blob" });
+  const url = URL.createObjectURL(data);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `report-${taskId}.csv`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function getHealth(): Promise<HealthResponse> {
@@ -370,6 +387,8 @@ export type UpdateClusterConfigPayload = Partial<{
   max_shared_queue: number;
   cluster_secret: string;
   seed_peers: string[];
+  worker_pull_enabled: boolean;
+  worker_gateway_url: string;
 }>;
 
 export async function updateClusterConfig(
@@ -399,5 +418,42 @@ export async function probeClusterPeer(
     { address, save_as_seed: saveAsSeed },
     { timeout: 8000 }
   );
+  return data;
+}
+
+export async function checkClusterReachability(): Promise<ReachabilityDiagnosticReport> {
+  const { data } = await client.get<ReachabilityDiagnosticReport>(
+    "/api/cluster/reachability",
+    { timeout: 10000 }
+  );
+  return data;
+}
+
+export async function getGatewayStatus(): Promise<GatewayStatusResponse> {
+  const { data } = await client.get<GatewayStatusResponse>("/api/gateway/status", {
+    timeout: 5000
+  });
+  return data;
+}
+
+export async function updateGatewayConfig(
+  payload: Partial<{ enabled: boolean; port: number; spool_ttl_secs: number }>
+): Promise<GatewayStatusResponse> {
+  const { data } = await client.put<GatewayStatusResponse>(
+    "/api/gateway/config",
+    payload,
+    { timeout: 10000 }
+  );
+  return data;
+}
+
+export async function generateGatewayToken(): Promise<{
+  token: string;
+  gateway: GatewayStatusResponse;
+}> {
+  const { data } = await client.post<{
+    token: string;
+    gateway: GatewayStatusResponse;
+  }>("/api/gateway/token/generate", {}, { timeout: 8000 });
   return data;
 }

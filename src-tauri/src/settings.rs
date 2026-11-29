@@ -6,6 +6,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::cluster::types::ClusterConfig;
+use crate::gateway::GatewayConfig;
 use crate::wps_com::types::Engine;
 
 /// 输出 PDF 与已有同名文件冲突时的处理策略。
@@ -49,6 +50,7 @@ pub struct DesktopSettings {
   pub output_collision_strategy: CollisionStrategy,
   pub watch_folders: Vec<WatchFolder>,
   pub cluster: ClusterConfig,
+  pub gateway: GatewayConfig,
 }
 
 impl Default for DesktopSettings {
@@ -62,6 +64,7 @@ impl Default for DesktopSettings {
       output_collision_strategy: CollisionStrategy::AutoNumber,
       watch_folders: Vec::new(),
       cluster: ClusterConfig::default(),
+      gateway: GatewayConfig::default(),
     }
   }
 }
@@ -74,12 +77,6 @@ pub fn generate_api_token() -> String {
   let mut s = Uuid::new_v4().simple().to_string();
   s.push_str(&Uuid::new_v4().simple().to_string());
   s
-}
-
-pub fn read_api_token() -> Option<String> {
-  read_desktop_settings()
-    .api_token
-    .filter(|t| !t.is_empty())
 }
 
 pub fn read_conversion_timeout_secs() -> u64 {
@@ -133,19 +130,22 @@ pub fn read_desktop_settings() -> DesktopSettings {
     .unwrap_or_default()
 }
 
-pub fn write_desktop_settings(settings: &DesktopSettings) -> Result<()> {
-  let Some(path) = desktop_settings_path() else {
-    return Ok(());
+pub fn modify_desktop_settings(update: impl FnOnce(&mut DesktopSettings)) -> Result<()> {
+  let Some(path) = desktop_settings_path() else { return Ok(()) };
+  static LOCK: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+  let _guard = LOCK.lock();
+  let mut current = match std::fs::read(&path) {
+    Ok(bytes) => serde_json::from_slice(&bytes).context("无法读取现有桌面配置")?,
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => DesktopSettings::default(),
+    Err(err) => return Err(err.into()),
   };
-
-  if let Some(parent) = path.parent() {
-    std::fs::create_dir_all(parent)
-      .with_context(|| format!("failed to create settings directory: {}", parent.display()))?;
-  }
-
-  let content = serde_json::to_string_pretty(settings)?;
-  std::fs::write(&path, content)
-    .with_context(|| format!("failed to write settings file: {}", path.display()))?;
+  update(&mut current);
+  let parent = path.parent().context("桌面配置路径缺少父目录")?;
+  std::fs::create_dir_all(parent)?;
+  let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+  serde_json::to_writer_pretty(&mut staged, &current)?;
+  staged.as_file().sync_all()?;
+  staged.persist(&path).with_context(|| format!("failed to save settings: {}", path.display()))?;
   Ok(())
 }
 

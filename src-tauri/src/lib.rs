@@ -1,5 +1,6 @@
 pub mod cluster;
 pub mod desktop;
+pub mod gateway;
 pub mod handlers;
 pub mod history;
 pub mod http_server;

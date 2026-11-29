@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
+import { isAxiosError } from "axios";
 import {
+  ArrowRight,
   ArrowUp,
   Check,
   CheckCircle2,
@@ -55,6 +57,7 @@ import {
   getDesktopSettings,
   getDiagnostics,
   getEngineVersion,
+  getGatewayStatus,
   getHealth,
   getPendingInstall,
   getQueue,
@@ -74,6 +77,9 @@ import {
   setLaunchOnStartup,
   setSilentStartOnLogin,
   updateSettings,
+  fetchPreview,
+  downloadTaskReport,
+  type ApiTokenInfo,
   type DiagnosticsResponse,
   type QueueResponse
 } from "./services/api";
@@ -82,6 +88,7 @@ import type {
   ClusterStatusResponse,
   DesktopSettingsResponse,
   Engine,
+  GatewayStatusResponse,
   HealthResponse,
   PendingInstallResponse,
   SettingsResponse,
@@ -197,13 +204,22 @@ function App() {
   /* Navigation & Layout State */
   const [activeNav, setActiveNav] = useState<NavKey>("workspace");
   const [composerMode, setComposerMode] = useState<ComposerMode>("local");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+  const [sidebarPreference, setSidebarPreference] = useState<boolean | null>(() => {
     try {
-      return localStorage.getItem("ui.sidebarCollapsed") === "true";
+      const saved = localStorage.getItem("ui.sidebarCollapsed");
+      return saved === null ? null : saved === "true";
     } catch {
-      return false;
+      return null;
     }
   });
+  const [narrowWindow, setNarrowWindow] = useState(() => window.matchMedia("(max-width: 860px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 860px)");
+    const changed = () => setNarrowWindow(media.matches);
+    media.addEventListener("change", changed);
+    return () => media.removeEventListener("change", changed);
+  }, []);
+  const sidebarCollapsed = sidebarPreference ?? narrowWindow;
   const [outputEditorOpen, setOutputEditorOpen] = useState(false);
 
   /* Theme Preference (follows dark-mode-toggle standard) */
@@ -226,9 +242,11 @@ function App() {
   const [timeoutSaving, setTimeoutSaving] = useState(false);
   const [timeoutError, setTimeoutError] = useState<string | null>(null);
 
-  const [tokenInfo, setTokenInfo] = useState<{ enabled: boolean; token: string | null } | null>(
-    null
-  );
+  const [tokenInfo, setTokenInfo] = useState<ApiTokenInfo | null>(null);
+  const applyApiToken = useCallback((info: ApiTokenInfo) => {
+    setApiToken(info.enabled ? info.token : null);
+    setTokenInfo(info);
+  }, []);
   const [tokenAction, setTokenAction] = useState<string | null>(null);
   const [tokenCopied, setTokenCopied] = useState(false);
 
@@ -251,6 +269,7 @@ function App() {
   const [remoteError, setRemoteError] = useState<string | null>(null);
 
   const [remoteBatchUrls, setRemoteBatchUrls] = useState("");
+  const submittedUrls = useRef<string[]>([]);
   const [remoteBatchTaskId, setRemoteBatchTaskId] = useState<string | null>(null);
   const [remoteBatchStatus, setRemoteBatchStatus] = useState<TaskStatusResponse | null>(null);
   const [remoteBatchConverting, setRemoteBatchConverting] = useState(false);
@@ -258,6 +277,24 @@ function App() {
 
   /* Preview, Engine Version & Update State */
   const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ path: string; url?: string; error?: string } | null>(null);
+  useEffect(() => {
+    if (!previewPath) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    setPreview(null);
+    fetchPreview(previewPath, controller.signal).then((blob) => {
+      if (controller.signal.aborted) return;
+      url = URL.createObjectURL(blob);
+      setPreview({ path: previewPath, url });
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) setPreview({ path: previewPath, error: err instanceof Error ? err.message : "读取 PDF 失败" });
+    });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [previewPath]);
   const [engineVersions, setEngineVersions] = useState<Record<string, string | null>>({});
   const [engineVersionLoading, setEngineVersionLoading] = useState<string | null>(null);
 
@@ -352,8 +389,7 @@ function App() {
       try {
         const info = await getApiToken();
         if (!active) return;
-        setTokenInfo(info);
-        setApiToken(info.enabled ? info.token : null);
+        applyApiToken(info);
       } catch {
         if (active) setApiToken(null);
       }
@@ -401,6 +437,9 @@ function App() {
 
   /* Close-to-tray behavior */
   useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      return;
+    }
     let unlisten: (() => void) | undefined;
     const currentWindow = getCurrentWindow();
 
@@ -482,25 +521,30 @@ function App() {
   }, [activeNav, refreshHistory]);
 
   const [clusterStatus, setClusterStatus] = useState<ClusterStatusResponse | null>(null);
+  const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusResponse | null>(null);
   const [clusterLoading, setClusterLoading] = useState(false);
 
-  const refreshCluster = useCallback(async () => {
-    setClusterLoading(true);
+  const refreshCluster = useCallback(async (silent = false) => {
+    if (!silent) setClusterLoading(true);
     try {
-      const next = await getClusterStatus();
-      setClusterStatus(next);
+      const [nextCluster, nextGateway] = await Promise.all([
+        getClusterStatus(),
+        getGatewayStatus().catch(() => null)
+      ]);
+      setClusterStatus(nextCluster);
+      if (nextGateway) setGatewayStatus(nextGateway);
     } catch {
       /* ignore transient offline */
     } finally {
-      setClusterLoading(false);
+      if (!silent) setClusterLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void refreshCluster();
-    const intervalMs = activeNav === "cluster" ? 2500 : 6000;
+    void refreshCluster(true);
+    const intervalMs = activeNav === "cluster" ? 4000 : 8000;
     const timer = setInterval(() => {
-      void refreshCluster();
+      void refreshCluster(true);
     }, intervalMs);
     return () => clearInterval(timer);
   }, [activeNav, refreshCluster]);
@@ -568,11 +612,15 @@ function App() {
     if (!remoteBatchTaskId) return;
 
     let active = true;
+    let checking = false;
     const timer = setInterval(async () => {
+      if (checking) return;
+      checking = true;
       try {
         const result = await getStatus(remoteBatchTaskId);
         if (!active) return;
         setRemoteBatchStatus(result);
+        setRemoteBatchError(result.error ?? null);
         if (
           result.status === "completed" ||
           result.status === "failed" ||
@@ -586,10 +634,16 @@ function App() {
       } catch (err) {
         if (!active) return;
         const message = err instanceof Error ? err.message : "批量链接任务查询失败";
-        setRemoteBatchError(message);
-        setRemoteBatchConverting(false);
-        setRemoteBatchTaskId(null);
-        clearInterval(timer);
+        if (isAxiosError(err) && err.response?.status === 404) {
+          setRemoteBatchError("服务中找不到该任务，请重新提交");
+          setRemoteBatchConverting(false);
+          setRemoteBatchTaskId(null);
+          clearInterval(timer);
+        } else {
+          setRemoteBatchError(`状态查询失败，将自动重试：${message}`);
+        }
+      } finally {
+        checking = false;
       }
     }, 1000);
 
@@ -635,15 +689,11 @@ function App() {
 
   /* Event Handlers */
   const handleToggleSidebar = () => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem("ui.sidebarCollapsed", String(next));
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
+    const next = !sidebarCollapsed;
+    setSidebarPreference(next);
+    try {
+      localStorage.setItem("ui.sidebarCollapsed", String(next));
+    } catch { /* Storage can be unavailable in embedded browsers. */ }
   };
 
   const handleNewConversion = () => {
@@ -746,7 +796,7 @@ function App() {
           : { ...item, selected: false }
       )
     );
-    void startBatch(outputFolder || undefined);
+    void startBatch(outputFolder || undefined, files.filter((item) => item.status === "failed"));
   };
 
   const handleRefresh = async () => {
@@ -840,6 +890,7 @@ function App() {
       if (!result.task_id) {
         throw new Error("未获取到任务 ID");
       }
+      submittedUrls.current = urls;
       setRemoteBatchTaskId(result.task_id);
     } catch (err) {
       setRemoteBatchError(err instanceof Error ? err.message : "批量链接转换失败");
@@ -847,14 +898,8 @@ function App() {
     }
   };
 
-  const handleRetryRemoteUrl = async (fileName: string) => {
-    const urls = remoteBatchUrls
-      .split(/\r?\n/)
-      .map((item) => item.trim())
-      .filter(Boolean);
-    const matched =
-      urls.find((url) => url.split(/[/\\?#]/).filter(Boolean).pop() === fileName) ??
-      urls.find((url) => url.includes(fileName));
+  const handleRetryRemoteUrl = async (index: number) => {
+    const matched = submittedUrls.current[index];
     if (!matched) {
       window.alert("未能定位原始链接，请手动重新粘贴");
       return;
@@ -865,21 +910,25 @@ function App() {
       const result = await convertFromUrl(matched, undefined, outputFolder || undefined, false);
       setRemoteBatchStatus((prev) => {
         if (!prev?.results) return prev;
-        const next = prev.results.map((row) =>
-          row.file === fileName
+        const next = prev.results.map((row, rowIndex) =>
+          rowIndex === index
             ? {
                 ...row,
                 status: result.success ? "success" : result.error_code === "skipped_existing" ? "skipped" : "failed",
                 output: result.output_file ?? null,
                 error: result.error ?? null,
-                error_code: result.error_code
+                error_code: result.error_code,
+                size: result.file_size,
+                duration_ms: result.duration_ms,
+                executed_by: result.executed_by
               }
             : row
         );
         return { ...prev, results: next };
       });
-    } catch {
-      window.alert("重试失败");
+      void refreshHistory(true);
+    } catch (err) {
+      setRemoteBatchError(err instanceof Error ? err.message : "重试失败");
     } finally {
       setRemoteBatchConverting(false);
     }
@@ -926,8 +975,7 @@ function App() {
     setTokenAction("toggle");
     try {
       const info = await setApiTokenEnabled(enabled);
-      setTokenInfo(info);
-      setApiToken(info.enabled ? info.token : null);
+      applyApiToken(info);
     } catch {
       window.alert("更新 API Token 失败");
     } finally {
@@ -939,8 +987,7 @@ function App() {
     setTokenAction("regenerate");
     try {
       const info = await regenerateApiToken();
-      setTokenInfo(info);
-      setApiToken(info.token);
+      applyApiToken(info);
     } catch {
       window.alert("重新生成 API Token 失败");
     } finally {
@@ -1150,11 +1197,17 @@ function App() {
         {isWorkspaceFresh ? (
           <>
             <section className="gemini-hero" aria-label="欢迎">
-              <h1 className="gemini-hero-greeting">你好，准备好转换文档了吗？</h1>
+              <div className="hero-eyebrow">
+                <span className="hero-eyebrow-dot" aria-hidden="true" />
+                <span>DOCUMENT ENGINE · COM &amp; LAN MESH</span>
+              </div>
+              <h1 className="gemini-hero-greeting">高精度 Office 文档转 PDF 工作台</h1>
               <p className="gemini-hero-subtitle">
                 {clusterStatus?.auto_route_enabled
-                  ? "已开启局域网转换，源文档可发送至协同设备"
-                  : clusterStatus ? "使用本机 WPS / Office 转换，文档留在本机" : "将 Word 和 Excel 文档转换为 PDF"}
+                  ? "已开启局域网协同分流，源文档可自动调度至在线算力节点并行导出"
+                  : clusterStatus
+                    ? "调用本机原生 WPS / Microsoft Office COM 排版引擎，零外部依赖离线导出"
+                    : "支持 Word 与 Excel 批量高精度转换、远程直链拉取及跨机 HTTP API 网关调用"}
               </p>
             </section>
 
@@ -1165,14 +1218,23 @@ function App() {
                 onClick={() => setComposerMode("local")}
               >
                 <div>
-                  <div className="suggestion-card-title">本地文档转 PDF</div>
+                  <div className="suggestion-card-eyebrow">
+                    <span>01 / LOCAL FILES</span>
+                    <span className="suggestion-card-icon" aria-hidden="true">
+                      <FileText size={15} strokeWidth={1.75} />
+                    </span>
+                  </div>
+                  <div className="suggestion-card-title">本地文档批量转换</div>
                   <div className="suggestion-card-desc">
-                    拖入一个或多个 Word (.doc/.docx) 与 Excel (.xls/.xlsx) 文件批量导出
+                    拖入一个或多个 Word (.doc/.docx) 与 Excel (.xls/.xlsx) 文件高精度导出
                   </div>
                 </div>
-                <span className="suggestion-card-icon" aria-hidden="true">
-                  <FileText size={17} />
-                </span>
+                <div className="suggestion-card-footer">
+                  <span>SELECT PIPELINE</span>
+                  <span className="suggestion-card-arrow" aria-hidden="true">
+                    <ArrowRight size={14} />
+                  </span>
+                </div>
               </button>
 
               <button
@@ -1181,14 +1243,23 @@ function App() {
                 onClick={() => setComposerMode("url")}
               >
                 <div>
-                  <div className="suggestion-card-title">单条链接下载转换</div>
+                  <div className="suggestion-card-eyebrow">
+                    <span>02 / DIRECT URL</span>
+                    <span className="suggestion-card-icon" aria-hidden="true">
+                      <Link2 size={15} strokeWidth={1.75} />
+                    </span>
+                  </div>
+                  <div className="suggestion-card-title">单条直链拉取转换</div>
                   <div className="suggestion-card-desc">
-                    粘贴远程 Office 文档直链，自动拉取并输出为指定名称的 PDF
+                    粘贴远程 Office 文档 HTTP 直链，自动下载并导出为指定名称的 PDF
                   </div>
                 </div>
-                <span className="suggestion-card-icon" aria-hidden="true">
-                  <Link2 size={17} />
-                </span>
+                <div className="suggestion-card-footer">
+                  <span>SELECT PIPELINE</span>
+                  <span className="suggestion-card-arrow" aria-hidden="true">
+                    <ArrowRight size={14} />
+                  </span>
+                </div>
               </button>
 
               <button
@@ -1197,14 +1268,23 @@ function App() {
                 onClick={() => setComposerMode("batch")}
               >
                 <div>
-                  <div className="suggestion-card-title">批量链接队列</div>
+                  <div className="suggestion-card-eyebrow">
+                    <span>03 / BATCH QUEUE</span>
+                    <span className="suggestion-card-icon" aria-hidden="true">
+                      <Layers size={15} strokeWidth={1.75} />
+                    </span>
+                  </div>
+                  <div className="suggestion-card-title">批量链接异步队列</div>
                   <div className="suggestion-card-desc">
-                    每行一条文档下载链接，后台顺序转换并实时追踪每项状态
+                    每行一条文档下载链接，后台队列转换或跨节点分片并实时追踪每项状态
                   </div>
                 </div>
-                <span className="suggestion-card-icon" aria-hidden="true">
-                  <Layers size={17} />
-                </span>
+                <div className="suggestion-card-footer">
+                  <span>SELECT PIPELINE</span>
+                  <span className="suggestion-card-arrow" aria-hidden="true">
+                    <ArrowRight size={14} />
+                  </span>
+                </div>
               </button>
             </section>
           </>
@@ -1566,14 +1646,15 @@ function App() {
                   <tbody>
                     {remoteBatchStatus.results.map((item, index) => {
                       const success = item.status === "success";
+                      const skipped = item.status === "skipped";
                       return (
                         <tr key={`${item.file}-${index}`}>
                           <td className="mono-id">{index + 1}</td>
                           <td className="cell-break">{item.file}</td>
                           <td>
-                            <span className={`status-pill ${success ? "success" : "failed"}`}>
+                            <span className={`status-pill ${success ? "success" : skipped ? "ready" : "failed"}`}>
                               {success ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
-                              <span>{success ? "已完成" : "失败"}</span>
+                              <span>{success ? "已完成" : skipped ? "已跳过" : "失败"}</span>
                             </span>
                           </td>
                           <td className={success ? "cell-break" : "cell-error"}>
@@ -1604,12 +1685,12 @@ function App() {
                                     <Copy size={15} />
                                   </button>
                                 </>
-                              ) : !success ? (
+                              ) : item.status === "failed" ? (
                                 <button
                                   type="button"
                                   className="pill-btn tonal compact"
                                   disabled={remoteBatchConverting}
-                                  onClick={() => void handleRetryRemoteUrl(item.file)}
+                                  onClick={() => void handleRetryRemoteUrl(index)}
                                 >
                                   <RotateCcw size={13} />
                                   <span>重试</span>
@@ -1735,16 +1816,15 @@ function App() {
                               <Eye size={15} />
                             </button>
                           ) : null}
-                          <a
-                            href={`http://127.0.0.1:${SERVER_PORT}/api/tasks/${task.task_id}/report.csv`}
-                            target="_blank"
-                            rel="noreferrer"
+                          <button
+                            type="button"
+                            onClick={() => void downloadTaskReport(task.task_id).catch((err) => setHistoryError(`下载报告失败：${err.message}`))}
                             className="pill-btn ghost compact"
                             title="下载 CSV 报告"
                           >
                             <Download size={13} />
                             <span>CSV</span>
-                          </a>
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -2419,13 +2499,13 @@ function App() {
           <div className="topbar-brand-area">
             <details ref={engineDropdownRef} className="engine-switcher">
               <summary>
-                <AppIcon size={19} />
-                <span>AlexPDF</span>
+                <AppIcon size={18} />
+                <span>渲染内核</span>
                 <span className="engine-switcher-tag">
                   {engineLabels[currentEngine]}
                   {!engineAvailable ? " · 未就绪" : ""}
                 </span>
-                <ChevronDown size={15} />
+                <ChevronDown size={14} />
               </summary>
 
               <div className="engine-dropdown-card">
@@ -2474,9 +2554,13 @@ function App() {
           {activeNav === "cluster" ? (
             <ClusterView
               cluster={clusterStatus}
+              gateway={gatewayStatus}
               loading={clusterLoading}
-              onRefresh={refreshCluster}
+              onRefresh={() => refreshCluster(false)}
               onClusterUpdated={setClusterStatus}
+              currentToken={tokenInfo?.token ?? null}
+              onTokenGenerated={(token) => applyApiToken({ enabled: true, token })}
+              onGatewayUpdated={setGatewayStatus}
             />
           ) : activeNav === "history"
             ? renderHistoryView()
@@ -2514,14 +2598,9 @@ function App() {
           </>
         }
       >
-        {previewPath ? (
-          <iframe
-            title="PDF 预览"
-            src={`http://127.0.0.1:${SERVER_PORT}/api/preview?path=${encodeURIComponent(
-              previewPath
-            )}`}
-          />
-        ) : null}
+        {previewPath && (preview?.path === previewPath && preview.url ? (
+          <iframe title="PDF 预览" src={preview.url} />
+        ) : <p role="status">{preview?.path === previewPath && preview.error ? `预览失败：${preview.error}` : "正在读取 PDF…"}</p>)}
       </ModalDialog>
 
       {/* Native <dialog>: App Update */}

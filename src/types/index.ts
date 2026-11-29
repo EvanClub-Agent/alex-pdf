@@ -1,4 +1,4 @@
-export type FileStatus = "ready" | "processing" | "success" | "failed";
+export type FileStatus = "ready" | "processing" | "success" | "failed" | "skipped";
 
 export type FileItem = {
   id: string;
@@ -279,7 +279,35 @@ export type ClusterStatusResponse = {
   max_shared_queue: number;
   cluster_secret_configured: boolean;
   seed_peers: string[];
+  worker_pull_enabled: boolean;
+  worker_pull_active: boolean;
+  worker_connected: boolean;
+  worker_gateway_url: string | null;
   self_check: CapabilitySelfCheckReport | null;
   local_telemetry: NodeTelemetrySnapshot;
   peers: PeerNodeView[];
+};
+
+export type GatewayStatusResponse = {
+  enabled: boolean;
+  active: boolean;
+  bind_port: number;
+  lan_ip: string | null;
+  endpoint_url: string | null;
+  spool_ttl_secs: number;
+  token_configured: boolean;
+  token_valid_for_gateway: boolean;
+};
+
+export type ReachabilityDiagnosticReport = {
+  peer_sharing_active: boolean;
+  peer_port: number;
+  peer_inbound_reachable: boolean | null;
+  gateway_active: boolean;
+  gateway_port: number;
+  gateway_inbound_reachable: boolean | null;
+  worker_pull_active: boolean;
+  verified_by_peer: string | null;
+  summary: string;
+  recommendation: string;
 };

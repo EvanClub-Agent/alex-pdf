@@ -4,169 +4,307 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
-<title>AlexPDF · Web 控制台</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512' fill='none'%3E%3Crect x='24' y='24' width='464' height='464' rx='110' fill='%23101116'/%3E%3Cpath d='M156 276H348L368 332H136L156 276Z' fill='%232D3ED4'/%3E%3Cpath d='M214.4 119.2C216.9 113 222.9 109 229.6 109H248L258 207L185.7 387.8C183.3 393.9 177.4 398 170.8 398H117.2C107.6 398 101.2 388.2 104.9 379.3L214.4 119.2Z' fill='%23FFFDFA'/%3E%3Cpath d='M222.5 109H283.2C291.6 109 299.2 114.1 302.3 121.9L407.1 379.3C410.8 388.2 404.4 398 394.8 398H341.2C334.6 398 328.7 393.9 326.3 387.8L218.2 117.5C216.5 113.3 218.8 109 222.5 109Z' fill='%23475BFF'/%3E%3C/svg%3E">
+<title>AlexPDF · Web 控制台与开发者接口文档</title>
 <style>
-  /* Google Gemini / Material 3 design system — matches desktop UI */
+  /* Docker "Ponyo" Architectural Design System — matches desktop UI */
   :root {
     color-scheme: light dark;
-    --brand-primary: light-dark(#0b57d0, #a8c7fa);
-    --brand-hover: light-dark(#0842a0, #c2d7fc);
-    --brand-pressed: light-dark(#062e6f, #d3e3fd);
-    --brand-on: light-dark(#ffffff, #062e6f);
-    --brand-tint-40: light-dark(#e8f0fe, #1b3052);
-    --brand-tint-30: light-dark(#d3e3fd, #004a77);
-    --brand-tint-20: light-dark(#a8c7fa, #00639b);
+    --brand-primary: light-dark(#475bff, #5b6dff);
+    --brand-hover: light-dark(#3649e7, #7181ff);
+    --brand-pressed: light-dark(#2436c9, #475bff);
+    --brand-on: #ffffff;
+    --brand-text: light-dark(#384ce6, #96a3ff);
+    --brand-tint-40: light-dark(#eceeff, rgba(71, 91, 255, 0.14));
+    --brand-tint-30: light-dark(#dce0ff, rgba(71, 91, 255, 0.22));
+    --brand-tint-20: light-dark(#b4beff, rgba(133, 146, 255, 0.40));
+    --spark-accent: #ff6a3d;
 
-    --grey-2:  light-dark(#f8fafd, #1b1c1d);
-    --grey-4:  light-dark(#ffffff, #131314);
-    --grey-8:  light-dark(#f0f4f9, #1e1f20);
-    --grey-16: light-dark(#e3e8ef, #2c2e30);
-    --grey-20: light-dark(#dde3ea, #333538);
-    --grey-30: light-dark(#c4c7c5, #444746);
-    --grey-60: light-dark(#747775, #8e918f);
-    --grey-90: light-dark(#444746, #c4c7c5);
-    --grey-130: light-dark(#1f1f1f, #e3e3e3);
-    --grey-160: light-dark(#1f1f1f, #e3e3e3);
-    --white: light-dark(#f8fafd, #1e1f20);
+    /* Warm Stone, Architectural Paper & Carbon Ink Palette */
+    --bg-canvas: light-dark(#fffdfa, #101010);
+    --surface-rail: light-dark(#f5f2ee, #16171a);
+    --surface-card: light-dark(#f5f2ee, #18191d);
+    --surface-elevated: light-dark(#fffdfa, #202228);
+    --surface-topbar: light-dark(rgba(255, 253, 250, 0.86), rgba(16, 16, 16, 0.86));
+    --surface-hover: light-dark(rgba(16, 16, 16, 0.045), rgba(255, 253, 250, 0.055));
+    --grid-line: light-dark(rgba(16, 16, 16, 0.042), rgba(255, 253, 250, 0.04));
 
-    --success: light-dark(#146c2e, #6dd58c);
-    --success-bg: light-dark(#e6f4ea, #0f381e);
-    --warning: light-dark(#b06000, #ffb951);
-    --warning-bg: light-dark(#fef7e0, #3b2605);
-    --danger: light-dark(#b3261e, #f2b8b5);
-    --danger-bg: light-dark(#fce8e6, #491817);
+    --border-subtle: light-dark(rgba(16, 16, 16, 0.14), rgba(255, 253, 250, 0.13));
+    --border-strong: light-dark(rgba(16, 16, 16, 0.30), rgba(255, 253, 250, 0.28));
 
-    --radius-sm: 999px;
-    --radius-md: 16px;
-    --radius-lg: 24px;
+    /* Mapped Neutral Tokens for Inline Compatibility */
+    --grey-2: var(--surface-elevated);
+    --grey-4: var(--bg-canvas);
+    --grey-8: var(--surface-rail);
+    --grey-16: var(--border-subtle);
+    --grey-20: light-dark(rgba(16, 16, 16, 0.08), rgba(255, 253, 250, 0.09));
+    --grey-30: var(--border-strong);
+    --grey-60: light-dark(#646770, #8e919c);
+    --grey-90: light-dark(#45474f, #c6c8d0);
+    --grey-130: light-dark(#101010, #fffdfa);
+    --grey-160: light-dark(#101010, #fffdfa);
+    --white: var(--surface-card);
 
-    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.04);
-    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.08);
+    --success: light-dark(#0f7b3e, #4ade80);
+    --success-bg: light-dark(#dcf5e7, rgba(31, 163, 91, 0.16));
+    --warning: light-dark(#b45309, #fbbf24);
+    --warning-bg: light-dark(#fef3c7, rgba(245, 158, 11, 0.16));
+    --danger: light-dark(#b42318, #f87171);
+    --danger-bg: light-dark(#fbd5d5, rgba(239, 68, 68, 0.16));
 
-    --transition: 0.16s cubic-bezier(0.2, 0, 0, 1);
+    --font-sans: "Geist", "Inter", "Plus Jakarta Sans", "HarmonyOS Sans SC", "PingFang SC",
+      "Segoe UI Variable Text", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "Geist Mono", "Cascadia Mono", "SF Mono", "Consolas", monospace;
 
-    /* legacy aliases used inline in markup */
-    --bg-input: var(--grey-8);
-    --border: var(--grey-16);
+    --radius-xs: 3px;
+    --radius-sm: 5px;
+    --radius-md: 8px;
+    --radius-lg: 10px;
+
+    --shadow-sm: light-dark(0 1px 2px rgba(16, 16, 16, 0.04), 0 1px 2px rgba(0, 0, 0, 0.28));
+    --shadow-md: light-dark(0 16px 36px -18px rgba(16, 16, 16, 0.16), 0 18px 40px -18px rgba(0, 0, 0, 0.6));
+
+    --transition: 0.14s cubic-bezier(0.2, 0, 0, 1);
+
+    --bg-input: var(--bg-canvas);
+    --border: var(--border-subtle);
     --text: var(--grey-160);
     --text-muted: var(--grey-90);
-    --radius: var(--radius-lg);
+    --radius: var(--radius-md);
+  }
+
+  :where(html, body, div, header, nav, section, label, input, select, textarea, button, table, thead, tbody, tr, th, td, h1, h2, h3, h4, p, span, a, code, pre, svg) {
+    box-sizing: border-box;
   }
 
   body {
-    font-family: "Google Sans", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-    background: var(--grey-4);
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    background-image: linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+    background-size: 32px 32px;
+    background-position: top center;
     color: var(--grey-160);
     line-height: 1.55;
     min-height: 100vh;
     margin: 0;
-    font-size: 14px;
+    font-size: 13.5px;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
-  .container { max-width: 1040px; margin: 0 auto; padding: 20px 32px 48px; }
+  /* Frosted Top Navigation Strip */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: var(--surface-topbar);
+    backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .topbar-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 0 32px;
+    height: 56px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .brand-lockup {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-name {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--grey-160);
+  }
+  .brand-badge {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    background: var(--surface-rail);
+    border: 1px solid var(--border-subtle);
+    color: var(--grey-60);
+  }
 
-  /* Header — Gemini gradient greeting style */
+  .container { max-width: 1080px; margin: 0 auto; padding: 28px 32px 56px; }
+
+  /* Architectural Hero Header */
   .header {
-    background: transparent;
-    padding: 12px 0 20px;
+    padding: 0 0 22px;
     margin: 0;
     text-align: left;
   }
-  .header h1 {
-    font-size: 28px;
+  .hero-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-rail);
+    font-family: var(--font-mono);
+    font-size: 11px;
     font-weight: 600;
-    background: linear-gradient(90deg, #4285f4 0%, #9b72cb 52%, #d96570 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    width: fit-content;
-    letter-spacing: -0.3px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--grey-90);
+    margin-bottom: 10px;
+  }
+  .hero-eyebrow-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 1px;
+    background: var(--spark-accent);
+  }
+  .header h1 {
+    font-size: 30px;
+    font-weight: 700;
+    color: var(--grey-160);
+    letter-spacing: -0.032em;
+    line-height: 1.2;
     margin: 0;
   }
-  .header p { color: var(--grey-90); margin: 4px 0 0; font-size: 14px; }
+  .header p { color: var(--grey-90); margin: 6px 0 0; font-size: 14px; }
 
-  /* Tabs — Gemini pill navigation */
+  /* Auth Toolbar Strip */
+  .auth-bar {
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 10px 16px;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    box-shadow: var(--shadow-sm);
+  }
+  .auth-bar input[type="password"] {
+    flex: 1;
+    min-width: 240px;
+    height: 32px;
+    padding: 0 12px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    color: var(--grey-160);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    outline: none;
+    transition: var(--transition);
+  }
+  .auth-bar input[type="password"]::placeholder {
+    font-family: var(--font-sans);
+    color: var(--grey-60);
+  }
+  .auth-bar input[type="password"]:focus {
+    border-color: var(--brand-primary);
+    box-shadow: 0 0 0 1px var(--brand-primary);
+  }
+
+  /* Tabs — Engineered Segmented Navigation */
   .tabs {
     display: inline-flex;
-    gap: 6px;
-    margin-bottom: 24px;
+    gap: 4px;
+    margin-bottom: 22px;
     flex-wrap: wrap;
-    background: var(--grey-8);
-    padding: 5px;
-    border-radius: 999px;
-    border: 1px solid var(--grey-16);
+    background: var(--surface-rail);
+    padding: 4px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
   }
   .tab {
-    padding: 7px 16px;
+    padding: 7px 14px;
     background: transparent;
-    border: none;
+    border: 1px solid transparent;
     color: var(--grey-90);
     cursor: pointer;
-    font-size: 13.5px;
-    font-weight: 500;
+    font-size: 13px;
+    font-weight: 550;
+    font-family: inherit;
     transition: var(--transition);
-    border-radius: 999px;
+    border-radius: var(--radius-xs);
   }
-  .tab:hover { color: var(--grey-160); background: var(--grey-20); }
+  .tab:hover:not(.active) { color: var(--grey-160); background: var(--surface-hover); }
   .tab.active {
-    color: light-dark(#041e49, #c2e7ff);
-    background: var(--brand-tint-30);
+    color: var(--brand-on);
+    background: var(--brand-primary);
+    border-color: var(--brand-primary);
     font-weight: 600;
   }
 
   .panel { display: none; }
   .panel.active { display: block; }
 
-  /* Card — Gemini rounded container surface */
+  /* Card — Architectural Surface */
   .card {
-    background: var(--white);
-    border: 1px solid var(--grey-16);
-    border-radius: var(--radius-lg);
-    padding: 22px 24px;
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 20px 22px;
     margin-bottom: 16px;
+    box-shadow: var(--shadow-sm);
   }
   .card h3 {
-    font-size: 16px;
-    font-weight: 600;
+    font-size: 15.5px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
     margin: 0 0 16px;
     color: var(--grey-160);
     display: flex;
     align-items: center;
     gap: 8px;
     padding-bottom: 12px;
-    border-bottom: 1px solid var(--grey-16);
+    border-bottom: 1px solid var(--border-subtle);
   }
 
-  /* Status grid — flat tiles */
+  /* Status grid — Docker Collapsed-Border Architectural Bento Grid */
   .status-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 1px;
+    background: var(--border-subtle);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
   }
   .status-item {
-    background: var(--grey-2);
+    background: var(--surface-elevated);
     padding: 14px 16px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--grey-16);
     transition: var(--transition);
   }
-  .status-item:hover { border-color: var(--grey-30); background: var(--white); }
+  .status-item:hover { background: var(--bg-canvas); }
   .status-item .label {
-    font-size: 12px;
-    color: var(--grey-90);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--grey-60);
     margin-bottom: 6px;
     text-transform: uppercase;
-    letter-spacing: 0.3px;
+    letter-spacing: 0.06em;
     font-weight: 600;
   }
-  .status-item .value { font-size: 15px; font-weight: 600; color: var(--grey-160); }
+  .status-item .value {
+    font-family: var(--font-mono);
+    font-size: 14.5px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: var(--grey-160);
+  }
   .status-item .value.ok { color: var(--success); }
   .status-item .value.err { color: var(--danger); }
 
   /* Form fields */
-  .form-group { margin-bottom: 16px; }
+  .form-group { margin-bottom: 15px; }
   .form-group label {
     display: block;
     font-size: 13px;
@@ -180,13 +318,13 @@
   .form-group select,
   .form-group textarea {
     width: 100%;
-    height: 32px;
+    height: 34px;
     padding: 0 12px;
-    background: var(--white);
-    border: 1px solid var(--grey-30);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
     color: var(--grey-160);
-    font-size: 14px;
+    font-size: 13.5px;
     font-family: inherit;
     outline: none;
     transition: var(--transition);
@@ -195,8 +333,10 @@
     height: auto;
     padding: 10px 12px;
     resize: vertical;
-    min-height: 100px;
+    min-height: 108px;
     line-height: 1.6;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
   }
   .form-group input:hover,
   .form-group select:hover,
@@ -209,10 +349,10 @@
   }
   .form-group input[type="file"] { padding: 4px; height: auto; }
   .form-group input[type="file"]::file-selector-button {
-    padding: 6px 14px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--grey-30);
-    background: var(--white);
+    padding: 5px 12px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-rail);
     color: var(--grey-130);
     cursor: pointer;
     margin-right: 12px;
@@ -221,10 +361,10 @@
     transition: var(--transition);
   }
   .form-group input[type="file"]::file-selector-button:hover {
-    background: var(--grey-4);
-    border-color: var(--grey-60);
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
   }
-  .form-group .hint { font-size: 12px; color: var(--grey-90); margin-top: 4px; }
+  .form-group .hint { font-size: 12px; color: var(--grey-60); margin-top: 4px; }
 
   .checkbox-row {
     display: flex;
@@ -238,16 +378,16 @@
     accent-color: var(--brand-primary);
     cursor: pointer;
   }
-  .checkbox-row label { font-size: 14px; color: var(--grey-130); cursor: pointer; user-select: none; }
+  .checkbox-row label { font-size: 13.5px; color: var(--grey-130); cursor: pointer; user-select: none; }
 
-  /* Buttons — Fluent flat style */
+  /* Engineered Buttons */
   .btn {
-    padding: 0 16px;
-    height: 32px;
+    padding: 0 15px;
+    height: 34px;
     border: 1px solid var(--brand-primary);
     border-radius: var(--radius-sm);
     cursor: pointer;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
     line-height: 1;
     transition: var(--transition);
@@ -258,6 +398,7 @@
     font-family: inherit;
     background: var(--brand-primary);
     color: var(--brand-on);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
     white-space: nowrap;
   }
   .btn:hover:not(:disabled) {
@@ -269,55 +410,55 @@
     border-color: var(--brand-pressed);
   }
   .btn:disabled {
-    background: var(--grey-8);
-    border-color: var(--grey-20);
-    color: var(--grey-60);
+    opacity: 0.45;
     cursor: not-allowed;
+    box-shadow: none;
   }
   .btn-primary { /* default */ }
-  .btn-success { background: var(--success); border-color: var(--success); color: light-dark(#ffffff, #072711); }
-  .btn-success:hover:not(:disabled) { opacity: 0.9; }
-  .btn-danger { background: var(--danger); border-color: var(--danger); color: light-dark(#ffffff, #310b09); }
+  .btn-success { background: var(--success); border-color: var(--success); color: #ffffff; box-shadow: none; }
+  .btn-success:hover:not(:disabled) { opacity: 0.92; }
+  .btn-danger { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); box-shadow: none; }
   .btn-danger:hover:not(:disabled) { opacity: 0.9; }
   .btn-outline {
-    background: var(--white);
-    border-color: var(--grey-30);
+    background: var(--surface-elevated);
+    border-color: var(--border-subtle);
     color: var(--grey-130);
+    box-shadow: var(--shadow-sm);
   }
   .btn-outline:hover:not(:disabled) {
-    background: var(--grey-8);
-    border-color: var(--grey-60);
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
     color: var(--grey-160);
   }
-  .btn-sm { padding: 0 12px; height: 28px; font-size: 13px; }
+  .btn-sm { padding: 0 11px; height: 29px; font-size: 12.5px; }
 
   .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 
-  /* Result box & code — dark code surface like desktop LogPanel */
+  /* Result box & code — Obsidian terminal surface */
   .result-box {
     color-scheme: dark;
-    background: #161719;
-    border: 1px solid #2c2e30;
-    border-radius: var(--radius-md);
+    background: #111216;
+    border: 1px solid rgba(255, 253, 250, 0.12);
+    border-radius: var(--radius-sm);
     padding: 12px 14px;
     margin-top: 16px;
     max-height: 400px;
     overflow: auto;
-    font-family: "Cascadia Mono", "Cascadia Code", "Consolas", "Fira Code", monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
-    line-height: 1.6;
+    line-height: 1.65;
     white-space: pre-wrap;
     word-break: break-all;
-    color: #d4d7dd;
+    color: #d8dce6;
   }
 
   /* PDF preview */
   .preview-frame {
     width: 100%;
     height: 640px;
-    border: 1px solid var(--grey-16);
-    border-radius: var(--radius-md);
-    background: var(--white);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: #ffffff;
     box-shadow: var(--shadow-sm);
   }
   .preview-placeholder {
@@ -326,46 +467,48 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 1px dashed var(--grey-30);
-    border-radius: var(--radius-md);
-    color: var(--grey-90);
-    font-size: 14px;
-    background: var(--grey-2);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-sm);
+    color: var(--grey-60);
+    font-size: 13.5px;
+    background: var(--surface-elevated);
   }
 
   /* API 文档 */
   .api-section {
-    margin-bottom: 16px;
-    border: 1px solid var(--grey-16);
-    border-radius: var(--radius-md);
-    padding: 14px 16px;
-    background: var(--grey-2);
+    margin-bottom: 14px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 15px 18px;
+    background: var(--surface-elevated);
   }
   .api-section h4 {
     font-size: 14px;
-    margin-bottom: 6px;
+    margin: 0 0 6px;
     display: flex;
     align-items: center;
     gap: 10px;
+    flex-wrap: wrap;
     font-weight: 600;
     color: var(--grey-160);
   }
   .method {
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
-    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: var(--radius-xs);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
     font-weight: 700;
-    color: var(--brand-on);
-    letter-spacing: 0.4px;
+    color: #ffffff;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
-    line-height: 16px;
     height: 20px;
   }
-  .method.get { background: var(--success); color: light-dark(#ffffff, #072711); }
-  .method.post { background: var(--brand-primary); }
+  .method.get { background: #0f7b3e; }
+  .method.post { background: #475bff; }
   .api-path {
-    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-family: var(--font-mono);
     color: var(--grey-160);
     font-size: 13px;
     font-weight: 600;
@@ -373,81 +516,87 @@
   .api-desc { color: var(--grey-90); font-size: 13px; margin-bottom: 8px; }
   .api-code {
     color-scheme: dark;
-    background: #161719;
-    border: 1px solid #2c2e30;
-    border-radius: var(--radius-md);
+    background: #111216;
+    border: 1px solid rgba(255, 253, 250, 0.12);
+    border-radius: var(--radius-sm);
     padding: 12px 14px;
-    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     white-space: pre;
     overflow-x: auto;
     margin-top: 8px;
-    color: #d4d7dd;
-    line-height: 1.6;
+    color: #d8dce6;
+    line-height: 1.65;
   }
   .api-toggle {
-    background: transparent;
-    border: 1px solid var(--grey-30);
-    color: var(--brand-primary);
+    background: var(--surface-rail);
+    border: 1px solid var(--border-subtle);
+    color: var(--brand-text);
     cursor: pointer;
-    font-size: 12px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
     font-weight: 600;
     padding: 4px 10px;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     transition: var(--transition);
-    font-family: inherit;
   }
   .api-toggle:hover {
     background: var(--brand-tint-40);
-    border-color: var(--brand-primary);
+    border-color: var(--brand-tint-20);
   }
   .api-detail { display: none; margin-top: 12px; }
   .api-detail.open { display: block; }
   .api-table {
     width: 100%;
-    border-collapse: separate;
-    border-spacing: 0;
+    border-collapse: collapse;
     font-size: 13px;
     margin-top: 8px;
-    border: 1px solid var(--grey-16);
-    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
     overflow: hidden;
-    background: var(--white);
+    background: var(--bg-canvas);
   }
   .api-table th,
   .api-table td {
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--grey-16);
+    padding: 9px 12px;
     text-align: left;
     vertical-align: top;
   }
-  .api-table tr:last-child th,
-  .api-table tr:last-child td { border-bottom: none; }
+  .api-table tr:not(:last-child) th,
+  .api-table tr:not(:last-child) td {
+    border-bottom: 1px solid var(--border-subtle);
+  }
   .api-table th {
-    background: var(--grey-4);
-    color: var(--grey-130);
+    background: var(--surface-rail);
+    color: var(--grey-60);
+    font-family: var(--font-mono);
     font-weight: 600;
-    font-size: 12px;
+    font-size: 11px;
     text-transform: uppercase;
-    letter-spacing: 0.3px;
+    letter-spacing: 0.06em;
+    border-bottom: 1px solid var(--border-subtle);
   }
   .api-table td { color: var(--grey-130); }
   .api-table code {
-    background: var(--grey-8);
+    background: var(--surface-rail);
+    border: 1px solid var(--border-subtle);
     padding: 1px 6px;
-    border-radius: 3px;
-    font-size: 12px;
-    font-family: "Cascadia Mono", "Consolas", monospace;
-    color: var(--brand-primary);
+    border-radius: var(--radius-xs);
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+    color: var(--brand-text);
   }
   .api-examples {
     margin-top: 16px;
     padding-top: 14px;
-    border-top: 1px solid var(--grey-16);
+    border-top: 1px solid var(--border-subtle);
   }
   .api-examples-title {
-    font-size: 13px;
-    color: var(--grey-130);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--grey-60);
     margin-bottom: 10px;
     font-weight: 600;
   }
@@ -456,24 +605,24 @@
     gap: 4px;
     flex-wrap: wrap;
     margin-bottom: 10px;
-    border-bottom: 1px solid var(--grey-16);
+    border-bottom: 1px solid var(--border-subtle);
   }
   .code-tab {
     padding: 6px 12px;
     border: none;
     border-bottom: 2px solid transparent;
     background: transparent;
-    color: var(--grey-90);
+    color: var(--grey-60);
     cursor: pointer;
+    font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 600;
     transition: var(--transition);
     margin-bottom: -1px;
-    font-family: inherit;
   }
-  .code-tab:hover { color: var(--brand-primary); }
+  .code-tab:hover { color: var(--brand-text); }
   .code-tab.active {
-    color: var(--brand-primary);
+    color: var(--brand-text);
     border-bottom-color: var(--brand-primary);
   }
   .code-panel { display: none; }
@@ -482,16 +631,16 @@
   /* Progress bar */
   .progress-bar-container {
     width: 100%;
-    height: 4px;
-    background: var(--grey-8);
-    border-radius: 999px;
+    height: 5px;
+    background: var(--border-subtle);
+    border-radius: var(--radius-xs);
     overflow: hidden;
     margin: 8px 0;
   }
   .progress-bar-fill {
     height: 100%;
     background: var(--brand-primary);
-    transition: width 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: width 0.35s cubic-bezier(0.2, 0, 0, 1);
   }
 
   /* File results */
@@ -500,17 +649,18 @@
     align-items: center;
     justify-content: space-between;
     padding: 10px 14px;
-    background: var(--white);
-    border: 1px solid var(--grey-16);
-    border-radius: var(--radius-md);
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
     margin-bottom: 6px;
     transition: var(--transition);
   }
-  .file-result:hover { background: var(--grey-2); border-color: var(--grey-30); }
-  .file-result .name { font-size: 14px; font-weight: 500; color: var(--grey-160); }
+  .file-result:hover { background: var(--bg-canvas); border-color: var(--border-strong); }
+  .file-result .name { font-size: 13.5px; font-weight: 550; color: var(--grey-160); }
   .file-result .status-badge {
-    padding: 2px 10px;
-    border-radius: 999px;
+    padding: 2px 8px;
+    border-radius: var(--radius-xs);
+    font-family: var(--font-mono);
     font-size: 11px;
     font-weight: 600;
     border: 1px solid transparent;
@@ -518,64 +668,112 @@
   .file-result .status-badge.success {
     background: var(--success-bg);
     color: var(--success);
-    border-color: rgba(16,124,65,0.25);
   }
   .file-result .status-badge.failed {
     background: var(--danger-bg);
     color: var(--danger);
-    border-color: rgba(164,38,44,0.25);
   }
 
   /* Inline code/pill in API copy */
   code {
-    background: var(--grey-8);
+    background: var(--surface-rail);
+    border: 1px solid var(--border-subtle);
     padding: 1px 6px;
-    border-radius: 3px;
-    font-size: 12px;
-    font-family: "Cascadia Mono", "Consolas", monospace;
-    color: var(--brand-primary);
+    border-radius: var(--radius-xs);
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+    color: var(--brand-text);
+  }
+
+  :where(button, input, select, textarea, a):focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 2px;
   }
 
   /* Scrollbars */
-  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: var(--grey-20); border-radius: 4px; }
-  ::-webkit-scrollbar-thumb:hover { background: var(--grey-30); }
+  ::-webkit-scrollbar-thumb { background: var(--border-subtle); border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
 </style>
 </head>
 <body>
 
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-lockup">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="26" height="26" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="web-chassis" x1="80" y1="24" x2="432" y2="488" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#1C1E26" />
+            <stop offset="48%" stop-color="#101116" />
+            <stop offset="100%" stop-color="#090A0E" />
+          </linearGradient>
+          <linearGradient id="web-paper" x1="236" y1="112" x2="132" y2="396" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFFDFA" />
+            <stop offset="100%" stop-color="#DCE0EF" />
+          </linearGradient>
+          <linearGradient id="web-cobalt" x1="226" y1="108" x2="388" y2="398" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#8F9DFF" />
+            <stop offset="45%" stop-color="#475BFF" />
+            <stop offset="100%" stop-color="#2537D6" />
+          </linearGradient>
+        </defs>
+        <rect x="24" y="24" width="464" height="464" rx="110" fill="url(#web-chassis)" />
+        <path d="M156 276H348L368 332H136L156 276Z" fill="#2E40DA" />
+        <path d="M214.4 119.2C216.9 113 222.9 109 229.6 109H248L258 207L185.7 387.8C183.3 393.9 177.4 398 170.8 398H117.2C107.6 398 101.2 388.2 104.9 379.3L214.4 119.2Z" fill="url(#web-paper)" />
+        <path d="M222.5 109H283.2C291.6 109 299.2 114.1 302.3 121.9L407.1 379.3C410.8 388.2 404.4 398 394.8 398H341.2C334.6 398 328.7 393.9 326.3 387.8L218.2 117.5C216.5 113.3 218.8 109 222.5 109Z" fill="url(#web-cobalt)" />
+      </svg>
+      <span class="brand-name">AlexPDF</span>
+      <span class="brand-badge">WEB CONSOLE · API GATEWAY</span>
+    </div>
+    <a href="/api/docs" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="text-decoration: none;">Swagger OpenAPI →</a>
+  </div>
+</header>
+
 <div class="container">
   <div class="header">
-    <h1>AlexPDF</h1>
-    <p>Web 控制台 · 接口调试 · PDF 预览</p>
+    <div class="hero-eyebrow">
+      <span class="hero-eyebrow-dot" aria-hidden="true"></span>
+      <span>DEVELOPER CONSOLE · LOCAL CONTROL &amp; LAN MESH</span>
+    </div>
+    <h1>文档渲染集群与网关调试台</h1>
+    <p>实时检视本机 COM 引擎、局域网协同节点与 API 网关健康度，在线联调 HTTP API 与多语言集成契约</p>
+  </div>
+
+  <div class="auth-bar">
+    <label for="console-api-token" style="font-size: 12.5px; font-weight: 600; color: var(--grey-130); margin: 0; white-space: nowrap;">Authorization Bearer 令牌：</label>
+    <input type="password" id="console-api-token" placeholder="若已在设置或网关中启用 API 令牌，请在此粘贴以自动注入请求头" oninput="saveConsoleToken(this.value)">
   </div>
 
   <div class="tabs">
-    <button class="tab active" onclick="switchTab('status')">服务状态</button>
+    <button class="tab active" onclick="switchTab('status')">服务与集群状态</button>
     <button class="tab" onclick="switchTab('convert')">文件转换</button>
     <button class="tab" onclick="switchTab('batch')">批量转换</button>
-    <button class="tab" onclick="switchTab('task')">任务查询</button>
+    <button class="tab" onclick="switchTab('task')">任务查询与下载</button>
     <button class="tab" onclick="switchTab('preview')">PDF 预览</button>
-    <button class="tab" onclick="switchTab('docs')">接口文档</button>
+    <button class="tab" onclick="switchTab('docs')">完整接口文档</button>
   </div>
 
   <!-- ==================== 服务状态 ==================== -->
   <div id="panel-status" class="panel active">
     <div class="card">
-      <h3>服务健康检查</h3>
-      <div class="btn-row" style="margin-bottom: 16px;">
-        <button class="btn btn-primary" onclick="loadHealth()">刷新状态</button>
-        <button class="btn btn-outline" onclick="loadWps()">检测 WPS</button>
+      <h3>服务、集群与网关状态检查</h3>
+      <div class="btn-row" style="margin-bottom: 16px; flex-wrap: wrap;">
+        <button class="btn btn-primary" onclick="loadHealth()">刷新健康状态</button>
+        <button class="btn btn-outline" onclick="loadWps()">检测引擎</button>
+        <button class="btn btn-outline" onclick="loadCluster()">查看集群拓扑</button>
+        <button class="btn btn-outline" onclick="loadGateway()">查看 API 网关</button>
+        <button class="btn btn-outline" onclick="loadReachability()">防火墙入站诊断</button>
+        <button class="btn btn-outline" onclick="loadDiagnostics()">系统全面诊断</button>
         <button class="btn btn-outline" onclick="loadSettings()">获取设置</button>
-        <button class="btn btn-outline" onclick="loadUpdate()">检查更新</button>
       </div>
       <div id="status-grid" class="status-grid">
         <div class="status-item"><div class="label">服务状态</div><div class="value" id="st-status">-</div></div>
         <div class="status-item"><div class="label">版本</div><div class="value" id="st-version">-</div></div>
-        <div class="status-item"><div class="label">WPS 可用</div><div class="value" id="st-wps">-</div></div>
+        <div class="status-item"><div class="label">本机引擎</div><div class="value" id="st-wps">-</div></div>
         <div class="status-item"><div class="label">WPS ProgID</div><div class="value" id="st-progid">-</div></div>
-        <div class="status-item"><div class="label">WPS 版本</div><div class="value" id="st-wps-ver">-</div></div>
+        <div class="status-item"><div class="label">引擎版本</div><div class="value" id="st-wps-ver">-</div></div>
         <div class="status-item"><div class="label">默认输出目录</div><div class="value" id="st-output" style="font-size:13px;word-break:break-all;">-</div></div>
       </div>
     </div>
@@ -596,6 +794,19 @@
       <div class="form-group">
         <label>输出文件名（可选）</label>
         <input type="text" id="single-output-name" placeholder="留空则使用源文件名">
+      </div>
+      <div class="form-group">
+        <label>输出目录（可选，绝对路径；网关调用时自动沙箱隔离忽略此项）</label>
+        <input type="text" id="single-output-folder" placeholder="留空则使用默认输出目录">
+      </div>
+      <div class="form-group">
+        <label>指定转换引擎（可选）</label>
+        <select id="single-engine">
+          <option value="">跟随全局设置 (默认)</option>
+          <option value="auto">auto（自动选择可用引擎）</option>
+          <option value="wps">wps（强制使用 WPS Office）</option>
+          <option value="office">office（强制使用 Microsoft Office）</option>
+        </select>
       </div>
       <div class="form-group">
         <label>文档下载链接（可选）</label>
@@ -649,7 +860,7 @@
   <!-- ==================== 任务查询 ==================== -->
   <div id="panel-task" class="panel">
     <div class="card">
-      <h3>任务状态查询</h3>
+      <h3>任务状态查询、取消与产物下载</h3>
       <div class="form-group">
         <label>Task ID (UUID)</label>
         <input type="text" id="task-id-input" placeholder="输入转换任务返回的 task_id">
@@ -658,8 +869,12 @@
         <input type="checkbox" id="task-auto-poll">
         <label for="task-auto-poll">自动轮询（每秒刷新直到完成）</label>
       </div>
-      <div class="btn-row">
-        <button class="btn btn-primary" onclick="queryTask()">查询</button>
+      <div class="btn-row" style="flex-wrap: wrap;">
+        <button class="btn btn-primary" onclick="queryTask()">查询状态</button>
+        <button class="btn btn-success" onclick="downloadTaskResult(0)">下载首个 PDF (/api/result)</button>
+        <button class="btn btn-outline" onclick="downloadTaskCsv()">导出 CSV 报表</button>
+        <button class="btn btn-outline" onclick="cancelCurrentTask()">取消该任务</button>
+        <button class="btn btn-outline" onclick="loadQueueSummary()">查看全局队列</button>
         <button class="btn btn-outline" onclick="stopPolling()">停止轮询</button>
       </div>
       <div id="task-progress" style="margin-top:16px; display:none;">
@@ -696,40 +911,69 @@
   <!-- ==================== 接口文档 ==================== -->
   <div id="panel-docs" class="panel">
     <div class="card">
-      <h3>接口文档</h3>
-      <p style="color:var(--text-muted); margin-bottom:16px; font-size:14px;">
-        所有接口基地址: <code style="background:var(--bg-input); padding:2px 8px; border-radius:4px;">http://127.0.0.1:24568</code>
-        &nbsp; 最大单文件: 50MB &nbsp; 最大请求体: 120MB
-      </p>
+      <h3>架构平面与完整接口文档</h3>
+      <div style="background:var(--grey-4); border:1px solid var(--grey-16); border-radius:var(--radius-md); padding:14px 16px; margin-bottom:18px; font-size:13px; line-height:1.7; color:var(--grey-130);">
+        <div><strong>1. 本机控制面（默认）：</strong><code>http://127.0.0.1:24568</code> — 提供桌面全部转换、设置、诊断、集群与网关管理接口；若启用了 API 令牌，所有 <code>/api/*</code> 请求需携带 <code>Authorization: Bearer &lt;token&gt;</code>（交互式 OpenAPI 见 <a href="/api/docs" target="_blank">/api/docs</a>）。</div>
+        <div><strong>2. 外部服务端局域网 API 网关数据面（按需开启）：</strong><code>http://&lt;网关局域网IP&gt;:24570</code> — 强制要求长度 <code>&gt;=16</code> 位的 <code>Authorization: Bearer &lt;token&gt;</code>，物理隔离本机管理接口，仅开放 <code>/health</code>、<code>/api/queue</code>、<code>/api/convert*</code>、<code>/api/status/:task_id</code>、<code>/api/result/:task_id</code>、<code>/api/tasks/:task_id/report.csv</code>、<code>/api/cancel/:task_id</code>；忽略外部传入的 <code>output_folder</code>，产物自动沙箱隔离至 <code>gateway-spool</code> 并支持 <code>?cleanup=true</code> 阅后即焚与定时 TTL 清理，且严格隔离网关与本机任务作用域。</div>
+        <div><strong>3. 局域网算力协同平面：</strong>同网段 P2P 直连 <code>:24569</code>，以及跨楼层 VLAN / 免防火墙配置的<strong>反向长连接 Worker</strong>（主动连接网关 <code>/api/gateway/worker/*</code>，强制要求网关与节点配置相同<strong>集群口令</strong>并完成双向 HMAC-SHA256 + Nonce 防重放校验）。</div>
+        <div>批量任务的 <code>results[i]</code> 对应第 <code>i</code> 个上传文件或链接（从 0 开始），失败和跳过项也保留原位置。产物可按该下标下载。</div>
+        <div style="margin-top:4px; color:var(--grey-90);">单文件上限：<code>50MB</code> · 单次请求体上限：<code>120MB</code> · 支持格式：<code>.doc / .docx / .xls / .xlsx</code></div>
+      </div>
+
+      <!-- 局域网 API 网关调用专题 -->
+      <div class="api-section">
+        <h4><span class="method post">POST</span> <span class="api-path">http://&lt;gateway-ip&gt;:24570/api/convert?response=file</span></h4>
+        <div class="api-desc">【跨机服务集成推荐】调用局域网 API 网关，直接流式返回 PDF 或异步回调拉取结果（背后自动调度多台空闲电脑算力）</div>
+        <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
+        <div class="api-detail">
+          <p style="font-size:13px; color:var(--text-muted);">必填请求头：<code>Authorization: Bearer &lt;不少于16位的网关令牌&gt;</code>（在桌面端「局域网算力与网关 → API 网关服务」页一键生成）</p>
+          <p style="font-size:13px; color:var(--text-muted); margin-top:8px;">两种典型接入链路：</p>
+          <div class="api-code">// 链路 A（实时单文档，零落盘残留）：同步上传并直接接收二进制 PDF 流
+POST http://192.168.1.10:24570/api/convert?response=file&engine=office
+Authorization: Bearer &lt;YOUR_TOKEN&gt;
+
+// 链路 B（大批量/大型报表）：传内网直链 + Webhook 异步转换 -> 按 task_id 阅后即焚拉回 PDF
+1) POST http://192.168.1.10:24570/api/convert-from-url?async=true
+   { "url": "http://minio.internal/report.docx", "webhook_url": "http://app.internal/callback" }
+2) GET  http://192.168.1.10:24570/api/result/{task_id}?cleanup=true</div>
+          <div class="api-examples" data-example-key="lan-gateway"></div>
+        </div>
+      </div>
 
       <!-- GET /health -->
       <div class="api-section">
         <h4><span class="method get">GET</span> <span class="api-path">/health</span></h4>
-        <div class="api-desc">健康检查，返回服务状态和 WPS 可用性</div>
+        <div class="api-desc">健康检查（本机 24568 返回本地引擎状态；网关 24570 返回网关运行态与在线协同算力节点数）</div>
         <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
         <div class="api-detail">
           <p style="font-size:13px; color:var(--text-muted);">请求参数：无</p>
-          <p style="font-size:13px; color:var(--text-muted); margin-top:8px;">响应体：</p>
+          <p style="font-size:13px; color:var(--text-muted); margin-top:8px;">响应体（本机 24568）：</p>
           <div class="api-code">{
-  "status": "ok",                    // 服务状态
-  "version": "1.0.0",               // 应用版本
-  "wps_available": true,             // WPS 是否可用
-  "wps_prog_id": "KWPS.Application" // WPS ProgID，不可用时为 null
+  "status": "ok",
+  "version": "1.2.0",
+  "wps_available": true,
+  "wps_prog_id": "KWPS.Application"
 }</div>
           <div class="api-examples" data-example-key="health"></div>
         </div>
       </div>
 
-      <!-- GET /api/settings -->
+      <!-- GET & PUT /api/settings -->
       <div class="api-section">
-        <h4><span class="method get">GET</span> <span class="api-path">/api/settings</span></h4>
-        <div class="api-desc">获取应用设置</div>
+        <h4><span class="method get">GET / PUT</span> <span class="api-path">/api/settings</span></h4>
+        <div class="api-desc">读取或更新转换超时、同名冲突策略与目录自动监控配置（仅本机 24568 开放）</div>
         <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
         <div class="api-detail">
-          <p style="font-size:13px; color:var(--text-muted);">请求参数：无</p>
-          <p style="font-size:13px; color:var(--text-muted); margin-top:8px;">响应体：</p>
+          <p style="font-size:13px; color:var(--text-muted);">响应体 / PUT 可更新字段：</p>
           <div class="api-code">{
-  "default_output_dir": "C:\\Users\\xxx\\output"  // 默认输出目录，可能为 null
+  "default_output_dir": "C:\\Users\\xxx\\Documents\\AlexPDF",
+  "conversion_timeout_secs": 120,            // 10 - 1800 秒（覆盖进程级 COM 启动/导出/退出全生命周期）
+  "conversion_timeout_min_secs": 10,
+  "conversion_timeout_max_secs": 1800,
+  "output_collision_strategy": "auto_number", // "overwrite" | "auto_number" | "skip"
+  "watch_folders": [
+    { "src": "C:\\incoming", "dst": "C:\\pdfs", "delete_source": false }
+  ]
 }</div>
           <div class="api-examples" data-example-key="settings"></div>
         </div>
@@ -775,6 +1019,7 @@
             <tr><th>字段名</th><th>类型</th><th>必填</th><th>说明</th></tr>
             <tr><td>file</td><td>File</td><td>是</td><td>要转换的文件 (.doc/.docx/.xls/.xlsx)</td></tr>
             <tr><td>output_name</td><td>string</td><td>否</td><td>自定义输出文件名</td></tr>
+            <tr><td>output_folder</td><td>string</td><td>否</td><td>自定义输出目录绝对路径（本机 24568 生效；网关 24570 自动隔离至暂存区忽略此项）</td></tr>
           </table>
           <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">同步模式响应体：</p>
           <div class="api-code">{
@@ -785,7 +1030,9 @@
   "file_size": 123456,                     // 字节数，异步模式为 null
   "duration_ms": 2500,                     // 耗时毫秒，异步模式为 null
   "message": "转换成功",
-  "error": null
+  "error": null,
+  "error_code": null,
+  "executed_by": "本机"                     // 或远端节点名，如 "Lab-PC-B (反向连接)"
 }</div>
           <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">错误响应体：</p>
           <div class="api-code">{
@@ -805,21 +1052,20 @@ Content-Disposition: attachment; filename="document.pdf"
       <!-- POST /api/convert-batch -->
       <div class="api-section">
         <h4><span class="method post">POST</span> <span class="api-path">/api/convert-batch</span></h4>
-        <div class="api-desc">批量文件转换（同一类型: 全部 Word 或全部 Excel）</div>
+        <div class="api-desc">批量文件转换（同一类型: 全部 Word 或全部 Excel；开启集群并行分片后自动跨多台电脑同时渲染）</div>
         <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
         <div class="api-detail">
           <p style="font-size:13px; color:var(--text-muted);">Query 参数：</p>
           <table class="api-table">
             <tr><th>参数</th><th>类型</th><th>必填</th><th>说明</th></tr>
             <tr><td>async</td><td>boolean</td><td>否</td><td>是否异步模式，默认 false</td></tr>
-            <tr><td>response</td><td>string</td><td>否</td><td>可选 <code>json</code> 或 <code>file</code>，当为 <code>file</code> 时同步返回 PDF 二进制流</td></tr>
-            <tr><td>engine</td><td>string</td><td>否</td><td>本次使用的引擎: <code>auto</code> / <code>wps</code> / <code>office</code>。省略则使用桌面端设置中的全局引擎</td></tr>
+            <tr><td>engine</td><td>string</td><td>否</td><td>本次使用的引擎: <code>auto</code> / <code>wps</code> / <code>office</code>。省略则使用全局引擎（透传至远端节点）</td></tr>
           </table>
           <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">请求体：<code>multipart/form-data</code></p>
           <table class="api-table">
             <tr><th>字段名</th><th>类型</th><th>必填</th><th>说明</th></tr>
             <tr><td>files 或 files[]</td><td>File (多个)</td><td>是</td><td>要转换的文件列表</td></tr>
-            <tr><td>output_folder</td><td>string</td><td>否</td><td>输出目录绝对路径</td></tr>
+            <tr><td>output_folder</td><td>string</td><td>否</td><td>输出目录绝对路径（网关模式下自动写入暂存目录）</td></tr>
           </table>
           <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">同步模式响应体：</p>
           <div class="api-code">{
@@ -832,11 +1078,13 @@ Content-Disposition: attachment; filename="document.pdf"
   "results": [
     {
       "file": "doc1.docx",
-      "status": "success",        // "success" 或 "failed"
+      "status": "success",                 // "success" | "skipped" | "failed"
       "output": "C:\\...\\doc1.pdf",
       "size": 12345,
       "duration_ms": 2000,
-      "error": null
+      "error": null,
+      "error_code": null,
+      "executed_by": "Lab-PC-B (反向连接)"
     }
   ],
   "message": "转换完成"
@@ -848,20 +1096,22 @@ Content-Disposition: attachment; filename="document.pdf"
       <!-- POST /api/convert-from-url -->
       <div class="api-section">
         <h4><span class="method post">POST</span> <span class="api-path">/api/convert-from-url</span></h4>
-        <div class="api-desc">通过文档下载链接先下载，再转换为 PDF</div>
+        <div class="api-desc">通过文档下载链接先下载，再转换为 PDF（支持完成后 Webhook 回调）</div>
         <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
         <div class="api-detail">
           <p style="font-size:13px; color:var(--text-muted);">Query 参数：</p>
           <table class="api-table">
             <tr><th>参数</th><th>类型</th><th>必填</th><th>说明</th></tr>
             <tr><td>async</td><td>boolean</td><td>否</td><td>是否异步模式，默认 false</td></tr>
-            <tr><td>engine</td><td>string</td><td>否</td><td>本次使用的引擎: <code>auto</code> / <code>wps</code> / <code>office</code>。省略则使用桌面端设置中的全局引擎</td></tr>
+            <tr><td>response</td><td>string</td><td>否</td><td>可选 <code>json</code> 或 <code>file</code>（同步模式下直接返回 PDF 流）</td></tr>
+            <tr><td>engine</td><td>string</td><td>否</td><td>本次使用的引擎: <code>auto</code> / <code>wps</code> / <code>office</code></td></tr>
           </table>
           <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">请求体：<code>application/json</code></p>
           <div class="api-code">{
   "url": "https://example.com/demo.docx",
-  "output_name": "demo.pdf",        // 可选
-  "output_folder": "C:\\output"     // 可选，需绝对路径
+  "output_name": "demo.pdf",                 // 可选
+  "output_folder": "C:\\output",             // 可选，需绝对路径
+  "webhook_url": "http://app.internal/api/callback"  // 可选，任务终态后自动 POST 任务快照（带指数退避重试）
 }</div>
           <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">响应体：</p>
           <div class="api-code">{
@@ -872,7 +1122,9 @@ Content-Disposition: attachment; filename="document.pdf"
   "file_size": 123456,
   "duration_ms": 2500,
   "message": "下载并转换成功",
-  "error": null
+  "error": null,
+  "error_code": null,
+  "executed_by": "本机"
 }</div>
           <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">当 <code>response=file</code> 时：</p>
           <div class="api-code">Content-Type: application/pdf
@@ -887,14 +1139,14 @@ Content-Disposition: attachment; filename="document.pdf"
       <!-- POST /api/convert-batch-from-urls -->
       <div class="api-section">
         <h4><span class="method post">POST</span> <span class="api-path">/api/convert-batch-from-urls</span></h4>
-        <div class="api-desc">通过多个文档下载链接先批量下载，再批量转换 PDF</div>
+        <div class="api-desc">通过多个文档下载链接批量下载并转换 PDF（支持 Webhook 回调与跨机并行分片）</div>
         <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
         <div class="api-detail">
           <p style="font-size:13px; color:var(--text-muted);">Query 参数：</p>
           <table class="api-table">
             <tr><th>参数</th><th>类型</th><th>必填</th><th>说明</th></tr>
             <tr><td>async</td><td>boolean</td><td>否</td><td>是否异步模式，默认 false</td></tr>
-            <tr><td>engine</td><td>string</td><td>否</td><td>本次使用的引擎: <code>auto</code> / <code>wps</code> / <code>office</code>。省略则使用桌面端设置中的全局引擎</td></tr>
+            <tr><td>engine</td><td>string</td><td>否</td><td>本次使用的引擎: <code>auto</code> / <code>wps</code> / <code>office</code></td></tr>
           </table>
           <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">请求体：<code>application/json</code></p>
           <div class="api-code">{
@@ -902,7 +1154,8 @@ Content-Disposition: attachment; filename="document.pdf"
     "https://example.com/a.docx",
     "https://example.com/b.docx"
   ],
-  "output_folder": "C:\\output"     // 可选，需绝对路径
+  "output_folder": "C:\\output",             // 可选，需绝对路径
+  "webhook_url": "http://app.internal/api/callback"  // 可选，整批完成后回调
 }</div>
           <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">响应体：</p>
           <div class="api-code">{
@@ -961,6 +1214,84 @@ Content-Disposition: attachment; filename="document.pdf"
   "started_at": "2026-03-24T10:30:00+08:00"
 }</div>
           <div class="api-examples" data-example-key="task-status"></div>
+        </div>
+      </div>
+
+      <!-- GET /api/result/:task_id -->
+      <div class="api-section">
+        <h4><span class="method get">GET</span> <span class="api-path">/api/result/:task_id</span></h4>
+        <div class="api-desc">按任务 ID 下载生成的 PDF 二进制流（外部系统无需接触 Windows 本地路径，支持内存淘汰与重启后从 SQLite 历史回退下载）</div>
+        <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
+        <div class="api-detail">
+          <p style="font-size:13px; color:var(--text-muted);">Query 参数：</p>
+          <table class="api-table">
+            <tr><th>参数</th><th>类型</th><th>必填</th><th>说明</th></tr>
+            <tr><td>index</td><td>usize</td><td>否</td><td>批量任务中的文件下标，默认 <code>0</code></td></tr>
+            <tr><td>disposition</td><td>string</td><td>否</td><td><code>attachment</code>（默认强制下载）或 <code>inline</code>（内联预览）</td></tr>
+            <tr><td>cleanup</td><td>boolean</td><td>否</td><td>传 <code>true</code> 时，若该文件位于网关暂存目录（<code>gateway-spool</code>），读取完成后立即删除缓存文件</td></tr>
+          </table>
+          <p style="font-size:13px; color:var(--text-muted); margin-top:12px;">成功响应：<code>200 OK (application/pdf)</code></p>
+          <div class="api-examples" data-example-key="task-result"></div>
+        </div>
+      </div>
+
+      <!-- POST /api/cancel/:task_id & 队列/报表接口 -->
+      <div class="api-section">
+        <h4><span class="method post">POST</span> <span class="api-path">/api/cancel/:task_id</span> &nbsp;·&nbsp; <span class="method get">GET</span> <span class="api-path">/api/queue</span> &nbsp;·&nbsp; <span class="method get">GET</span> <span class="api-path">/api/tasks/:task_id/report.csv</span></h4>
+        <div class="api-desc">任务取消（联动终止本机 COM 子进程与反向连接节点在途任务）、队列实时统计与批次 CSV 报表导出（本机与网关均按各自任务作用域开放；<code>GET /api/tasks</code> 历史列表仅本机 24568 开放）</div>
+        <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
+        <div class="api-detail">
+          <div class="api-code">// POST /api/cancel/:task_id 响应
+{
+  "success": true,
+  "task_id": "uuid-string",
+  "cancelled": true,
+  "message": "已发送取消信号"
+}
+
+// GET /api/queue 响应
+{
+  "counts": { "pending": 0, "processing": 1, "completed": 42, "failed": 0, "cancelled": 0 },
+  "active": [ /* 当前排队或转换中的任务列表 */ ]
+}</div>
+        </div>
+      </div>
+
+      <!-- 局域网 API 网关管理接口 -->
+      <div class="api-section">
+        <h4><span class="method get">GET / PUT</span> <span class="api-path">/api/gateway/status · /api/gateway/config</span> &nbsp;·&nbsp; <span class="method post">POST</span> <span class="api-path">/api/gateway/token/generate</span></h4>
+        <div class="api-desc">管理局域网 API 网关监听状态、端口、暂存清理周期及一键生成 64 位强令牌（仅本机 24568 开放）</div>
+        <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
+        <div class="api-detail">
+          <div class="api-code">// 校验失败或新端口被占用时保留原监听。轮换令牌后，后续请求须携带新令牌。
+// PUT /api/gateway/config 请求体
+{
+  "enabled": true,           // 开启前需已配置 >=16 位 API 令牌
+  "port": 24570,             // 1024 - 65535（不可为 24568）
+  "spool_ttl_secs": 7200     // 300 - 86400 秒，超时自动清理网关暂存 PDF
+}</div>
+        </div>
+      </div>
+
+      <!-- 局域网算力集群、免防火墙反向连接与入站诊断 -->
+      <div class="api-section">
+        <h4><span class="method get">GET / PUT</span> <span class="api-path">/api/cluster/status · /api/cluster/config</span> &nbsp;·&nbsp; <span class="method get">GET</span> <span class="api-path">/api/cluster/reachability</span></h4>
+        <div class="api-desc">管理多机 P2P 算力共享、免防火墙反向连接网关模式、真实 PDF 导出自检（<code>POST /api/cluster/self-check</code>）、静态节点探测（<code>POST /api/cluster/peers/probe</code>）与防火墙入站回拨诊断（仅本机 24568 开放）。回拨结果为 true 表示可达，false 表示连接失败，null 表示未启用或尚未验证。</div>
+        <button class="api-toggle" onclick="toggleDetail(this)">查看详情 ▼</button>
+        <div class="api-detail">
+          <div class="api-code">// PUT /api/cluster/config 请求体（所有字段均可选）
+{
+  "node_name": "Lab-Worker-01",
+  "share_compute_enabled": false,               // 同网段 P2P 广播共享 (:24569)
+  "worker_pull_enabled": true,                  // 员工电脑推荐：0 本地入站端口反向长连接网关（必须先配相同 cluster_secret）
+  "worker_gateway_url": "192.168.1.10:24570",
+  "auto_route_enabled": true,                   // 允许本机过载或无引擎时分发至协同节点
+  "parallel_batch_enabled": true,               // 批量多文件跨设备 Scatter-Gather 并行加速
+  "max_shared_queue": 2,                        // 1 - 10
+  "cluster_secret": "your-shared-cluster-key",  // 传 "" 清空口令（清空后自动停止反向连接）
+  "seed_peers": ["192.168.1.20:24569"]
+}</div>
+          <div class="api-examples" data-example-key="cluster-status"></div>
         </div>
       </div>
 
@@ -1937,6 +2268,201 @@ var data map[string]any
 json.NewDecoder(resp.Body).Decode(&data)
 fmt.Println(data)`,
   },
+  'task-result': {
+    python: String.raw`import requests
+
+gateway_or_local = "http://192.168.1.10:24570"  # 本机调用可改为 http://127.0.0.1:24568
+headers = {"Authorization": "Bearer YOUR_GATEWAY_TOKEN"}
+task_id = "550e8400-e29b-41d4-a716-446655440000"
+
+resp = requests.get(
+    f"{gateway_or_local}/api/result/{task_id}",
+    params={"index": 0, "cleanup": "true"},
+    headers=headers,
+    timeout=60,
+)
+resp.raise_for_status()
+with open("report.pdf", "wb") as f:
+    f.write(resp.content)`,
+    java: String.raw`String baseUrl = "http://192.168.1.10:24570";
+String taskId = "550e8400-e29b-41d4-a716-446655440000";
+
+HttpRequest request = HttpRequest.newBuilder()
+    .uri(URI.create(baseUrl + "/api/result/" + taskId + "?index=0&cleanup=true"))
+    .header("Authorization", "Bearer YOUR_GATEWAY_TOKEN")
+    .GET()
+    .build();
+
+HttpResponse<byte[]> resp = HttpClient.newHttpClient()
+    .send(request, HttpResponse.BodyHandlers.ofByteArray());
+java.nio.file.Files.write(java.nio.file.Path.of("report.pdf"), resp.body());`,
+    javascript: String.raw`const taskId = "550e8400-e29b-41d4-a716-446655440000";
+const resp = await fetch(
+  "http://127.0.0.1:24568/api/result/" + encodeURIComponent(taskId) + "?index=0",
+  { headers: { Authorization: "Bearer YOUR_API_TOKEN" } }
+);
+if (!resp.ok) throw new Error("download failed");
+const blob = await resp.blob();
+console.log("PDF size:", blob.size);`,
+    typescript: String.raw`const taskId = "550e8400-e29b-41d4-a716-446655440000";
+const resp = await fetch(
+  "http://192.168.1.10:24570/api/result/" + encodeURIComponent(taskId) + "?index=0&cleanup=true",
+  { headers: { Authorization: "Bearer YOUR_GATEWAY_TOKEN" } }
+);
+if (!resp.ok) throw new Error("HTTP " + resp.status);
+const pdfBytes = new Uint8Array(await resp.arrayBuffer());
+console.log("Downloaded bytes:", pdfBytes.byteLength);`,
+    rust: String.raw`fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let task_id = "550e8400-e29b-41d4-a716-446655440000";
+    let bytes = reqwest::blocking::Client::new()
+        .get(format!("http://192.168.1.10:24570/api/result/{}?cleanup=true", task_id))
+        .bearer_auth("YOUR_GATEWAY_TOKEN")
+        .send()?
+        .error_for_status()?
+        .bytes()?;
+    std::fs::write("report.pdf", &bytes)?;
+    Ok(())
+}`,
+    go: String.raw`req, _ := http.NewRequest("GET", "http://192.168.1.10:24570/api/result/"+taskID+"?cleanup=true", nil)
+req.Header.Set("Authorization", "Bearer YOUR_GATEWAY_TOKEN")
+resp, err := http.DefaultClient.Do(req)
+if err != nil {
+	panic(err)
+}
+defer resp.Body.Close()
+out, _ := os.Create("report.pdf")
+defer out.Close()
+io.Copy(out, resp.Body)`,
+  },
+  'lan-gateway': {
+    python: String.raw`import requests
+
+gateway = "http://192.168.1.10:24570"
+headers = {"Authorization": "Bearer YOUR_GATEWAY_TOKEN"}
+
+with open("report.docx", "rb") as f:
+    resp = requests.post(
+        f"{gateway}/api/convert?response=file&engine=office",
+        headers=headers,
+        files={"file": ("report.docx", f, "application/octet-stream")},
+        timeout=120,
+    )
+resp.raise_for_status()
+with open("report.pdf", "wb") as out:
+    out.write(resp.content)`,
+    java: String.raw`OkHttpClient client = new OkHttpClient();
+RequestBody body = new MultipartBody.Builder()
+    .setType(MultipartBody.FORM)
+    .addFormDataPart(
+        "file",
+        "report.docx",
+        RequestBody.create(new File("/data/docs/report.docx"), MediaType.parse("application/octet-stream"))
+    )
+    .build();
+
+Request request = new Request.Builder()
+    .url("http://192.168.1.10:24570/api/convert?response=file&engine=office")
+    .header("Authorization", "Bearer YOUR_GATEWAY_TOKEN")
+    .post(body)
+    .build();
+
+try (Response response = client.newCall(request).execute()) {
+    java.nio.file.Files.write(java.nio.file.Path.of("/data/docs/report.pdf"), response.body().bytes());
+}`,
+    javascript: String.raw`import fs from "node:fs";
+
+const form = new FormData();
+form.append("file", new Blob([fs.readFileSync("./report.docx")]), "report.docx");
+
+const resp = await fetch("http://192.168.1.10:24570/api/convert?response=file", {
+  method: "POST",
+  headers: { Authorization: "Bearer YOUR_GATEWAY_TOKEN" },
+  body: form,
+});
+if (!resp.ok) throw new Error("Gateway convert failed: " + resp.status);
+fs.writeFileSync("./report.pdf", Buffer.from(await resp.arrayBuffer()));`,
+    typescript: String.raw`const resp = await fetch("http://192.168.1.10:24570/api/convert-from-url?async=true", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    Authorization: "Bearer YOUR_GATEWAY_TOKEN",
+  },
+  body: JSON.stringify({
+    url: "http://minio.internal/docs/report.docx",
+    webhook_url: "http://app.internal/api/pdf-webhook",
+  }),
+});
+const task = (await resp.json()) as { success: boolean; task_id: string };
+console.log("Submitted gateway task:", task.task_id);`,
+    rust: String.raw`use reqwest::blocking::{multipart, Client};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let form = multipart::Form::new().file("file", "report.docx")?;
+    let pdf = Client::new()
+        .post("http://192.168.1.10:24570/api/convert?response=file")
+        .bearer_auth("YOUR_GATEWAY_TOKEN")
+        .multipart(form)
+        .send()?
+        .error_for_status()?
+        .bytes()?;
+    std::fs::write("report.pdf", &pdf)?;
+    Ok(())
+}`,
+    go: String.raw`var buf bytes.Buffer
+w := multipart.NewWriter(&buf)
+f, _ := os.Open("report.docx")
+part, _ := w.CreateFormFile("file", "report.docx")
+io.Copy(part, f)
+f.Close()
+w.Close()
+
+req, _ := http.NewRequest("POST", "http://192.168.1.10:24570/api/convert?response=file", &buf)
+req.Header.Set("Authorization", "Bearer YOUR_GATEWAY_TOKEN")
+req.Header.Set("Content-Type", w.FormDataContentType())
+resp, err := http.DefaultClient.Do(req)
+if err != nil {
+	panic(err)
+}
+defer resp.Body.Close()
+out, _ := os.Create("coa_report.pdf")
+defer out.Close()
+io.Copy(out, resp.Body)`,
+  },
+  'cluster-status': {
+    python: String.raw`import requests
+
+resp = requests.get("http://127.0.0.1:24568/api/cluster/status", timeout=10)
+resp.raise_for_status()
+data = resp.json()
+print("在线协同节点数:", sum(1 for p in data["peers"] if p["online"]))`,
+    java: String.raw`HttpRequest req = HttpRequest.newBuilder()
+    .uri(URI.create("http://127.0.0.1:24568/api/cluster/status"))
+    .GET()
+    .build();
+HttpResponse<String> resp = HttpClient.newHttpClient()
+    .send(req, HttpResponse.BodyHandlers.ofString());
+System.out.println(resp.body());`,
+    javascript: String.raw`const resp = await fetch("http://127.0.0.1:24568/api/cluster/status");
+const cluster = await resp.json();
+console.log(cluster.node_name, cluster.peers);`,
+    typescript: String.raw`const resp = await fetch("http://127.0.0.1:24568/api/cluster/status");
+const cluster = await resp.json();
+console.log("Worker pull active:", cluster.worker_pull_active, "Peers:", cluster.peers.length);`,
+    rust: String.raw`fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let status: serde_json::Value =
+        reqwest::blocking::get("http://127.0.0.1:24568/api/cluster/status")?.json()?;
+    println!("{:#}", status);
+    Ok(())
+}`,
+    go: String.raw`resp, err := http.Get("http://127.0.0.1:24568/api/cluster/status")
+if err != nil {
+	panic(err)
+}
+defer resp.Body.Close()
+var status map[string]any
+json.NewDecoder(resp.Body).Decode(&status)
+fmt.Println(status)`,
+  },
 };
 
 function renderApiExamples() {
@@ -2000,16 +2526,29 @@ function switchTab(name) {
 }
 
 // ===== 工具函数 =====
+function saveConsoleToken(val) {
+  sessionStorage.setItem('alexpdf_console_token', (val || '').trim());
+}
+
+function getAuthHeaders(extra = {}) {
+  const headers = Object.assign({}, extra);
+  const token = sessionStorage.getItem('alexpdf_console_token');
+  if (token) {
+    headers['Authorization'] = 'Bearer ' + token;
+  }
+  return headers;
+}
+
 async function apiGet(path) {
-  const res = await fetch(BASE + path);
+  const res = await fetch(BASE + path, { headers: getAuthHeaders() });
   return res.json();
 }
 
 async function apiPost(path, body) {
   const res = await fetch(BASE + path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   return res.json();
 }
@@ -2083,17 +2622,60 @@ async function loadUpdate() {
   }
 }
 
+async function loadCluster() {
+  try {
+    const data = await apiGet('/api/cluster/status');
+    showJson(document.getElementById('status-raw'), data);
+  } catch (e) {
+    showJson(document.getElementById('status-raw'), { error: e.message });
+  }
+}
+
+async function loadGateway() {
+  try {
+    const data = await apiGet('/api/gateway/status');
+    showJson(document.getElementById('status-raw'), data);
+  } catch (e) {
+    showJson(document.getElementById('status-raw'), { error: e.message });
+  }
+}
+
+async function loadReachability() {
+  try {
+    const data = await apiGet('/api/cluster/reachability');
+    showJson(document.getElementById('status-raw'), data);
+  } catch (e) {
+    showJson(document.getElementById('status-raw'), { error: e.message });
+  }
+}
+
+async function loadDiagnostics() {
+  try {
+    const data = await apiGet('/api/diagnostics');
+    showJson(document.getElementById('status-raw'), data);
+  } catch (e) {
+    showJson(document.getElementById('status-raw'), { error: e.message });
+  }
+}
+
 // ===== 单文件转换 =====
 async function convertSingle() {
   const fileInput = document.getElementById('single-file');
   const file = fileInput.files[0];
   const remoteUrl = document.getElementById('single-url').value.trim();
   const outputName = document.getElementById('single-output-name').value.trim();
+  const outputFolder = document.getElementById('single-output-folder').value.trim();
+  const engine = document.getElementById('single-engine').value;
   const isAsync = document.getElementById('single-async').checked;
   if (!file && !remoteUrl) {
     alert('请选择文件或填写文档下载链接');
     return;
   }
+
+  const params = new URLSearchParams();
+  if (isAsync) params.set('async', 'true');
+  if (engine) params.set('engine', engine);
+  const querySuffix = params.toString() ? '?' + params.toString() : '';
 
   const btn = document.getElementById('btn-convert-single');
   btn.disabled = true;
@@ -2102,20 +2684,23 @@ async function convertSingle() {
   try {
     let res;
     if (remoteUrl) {
-      res = await fetch(BASE + '/api/convert-from-url' + (isAsync ? '?async=true' : ''), {
+      res = await fetch(BASE + '/api/convert-from-url' + querySuffix, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           url: remoteUrl,
           output_name: outputName || undefined,
+          output_folder: outputFolder || undefined,
         }),
       });
     } else {
       const form = new FormData();
       form.append('file', file);
       if (outputName) form.append('output_name', outputName);
-      res = await fetch(BASE + '/api/convert' + (isAsync ? '?async=true' : ''), {
+      if (outputFolder) form.append('output_folder', outputFolder);
+      res = await fetch(BASE + '/api/convert' + querySuffix, {
         method: 'POST',
+        headers: getAuthHeaders(),
         body: form,
       });
     }
@@ -2180,7 +2765,7 @@ async function convertBatch() {
     if (batchUrls.length) {
       res = await fetch(BASE + '/api/convert-batch-from-urls' + (isAsync ? '?async=true' : ''), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           urls: batchUrls,
           output_folder: outputFolder || undefined,
@@ -2194,6 +2779,7 @@ async function convertBatch() {
       if (outputFolder) form.append('output_folder', outputFolder);
       res = await fetch(BASE + '/api/convert-batch' + (isAsync ? '?async=true' : ''), {
         method: 'POST',
+        headers: getAuthHeaders(),
         body: form,
       });
     }
@@ -2238,6 +2824,7 @@ function renderFileResults(containerId, results, taskId) {
         <div class="name">${escapeHtml(r.file)}</div>
         <div style="font-size:12px; color:var(--text-muted);">
           ${r.size ? formatSize(r.size) : ''} ${r.duration_ms ? '· ' + r.duration_ms + 'ms' : ''}
+          ${r.executed_by ? '· 执行节点: ' + escapeHtml(r.executed_by) : ''}
           ${r.error ? '· <span style="color:var(--danger)">' + escapeHtml(r.error) + '</span>' : ''}
         </div>
       </div>
@@ -2304,21 +2891,118 @@ function stopPolling() {
   }
 }
 
+async function cancelCurrentTask() {
+  const taskId = document.getElementById('task-id-input').value.trim();
+  if (!taskId) { alert('请输入 Task ID'); return; }
+  try {
+    const data = await apiPost('/api/cancel/' + encodeURIComponent(taskId));
+    showJson(document.getElementById('task-result'), data);
+  } catch (e) {
+    showJson(document.getElementById('task-result'), { error: e.message });
+  }
+}
+
+async function loadQueueSummary() {
+  try {
+    const data = await apiGet('/api/queue');
+    showJson(document.getElementById('task-result'), data);
+  } catch (e) {
+    showJson(document.getElementById('task-result'), { error: e.message });
+  }
+}
+
+async function downloadTaskResult(index = 0) {
+  const taskId = document.getElementById('task-id-input').value.trim();
+  if (!taskId) { alert('请输入 Task ID'); return; }
+  try {
+    const res = await fetch(BASE + `/api/result/${encodeURIComponent(taskId)}?index=${index}`, {
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ message: 'HTTP ' + res.status }));
+      showJson(document.getElementById('task-result'), err);
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `task-${taskId.slice(0, 8)}-${index}.pdf`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) {
+    showJson(document.getElementById('task-result'), { error: e.message });
+  }
+}
+
+async function downloadTaskCsv() {
+  const taskId = document.getElementById('task-id-input').value.trim();
+  if (!taskId) { alert('请输入 Task ID'); return; }
+  try {
+    const res = await fetch(BASE + `/api/tasks/${encodeURIComponent(taskId)}/report.csv`, {
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+      showJson(document.getElementById('task-result'), { error: 'HTTP ' + res.status });
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `task-${taskId.slice(0, 8)}-report.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) {
+    showJson(document.getElementById('task-result'), { error: e.message });
+  }
+}
+
 // ===== PDF 预览 =====
-function previewPdf() {
+let previewRequest;
+let activePreviewUrl;
+async function previewPdf() {
   const path = document.getElementById('preview-path').value.trim();
   if (!path) { alert('请输入 PDF 文件路径'); return; }
 
   const container = document.getElementById('preview-container');
   const url = BASE + '/api/preview?path=' + encodeURIComponent(path);
+  previewRequest?.abort();
+  const controller = new AbortController();
+  previewRequest = controller;
+  container.textContent = '正在读取 PDF…';
+  if (activePreviewUrl) {
+    URL.revokeObjectURL(activePreviewUrl);
+    activePreviewUrl = null;
+  }
 
-  const frame = document.createElement("iframe");
-  frame.className = "preview-frame";
-  frame.src = url;
-  container.replaceChildren(frame);
+  try {
+    const res = await fetch(url, { headers: getAuthHeaders(), signal: controller.signal });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ message: 'HTTP ' + res.status }));
+      if (controller.signal.aborted) return;
+      container.innerHTML = `<div class="preview-placeholder">${escapeHtml(err.message || '加载预览失败')}</div>`;
+      return;
+    }
+    const blob = await res.blob();
+    if (controller.signal.aborted) return;
+    activePreviewUrl = URL.createObjectURL(blob);
+    const frame = document.createElement("iframe");
+    frame.className = "preview-frame";
+    frame.title = "PDF 文档预览";
+    frame.src = activePreviewUrl;
+    container.replaceChildren(frame);
+  } catch (e) {
+    if (controller.signal.aborted) return;
+    container.innerHTML = `<div class="preview-placeholder">${escapeHtml(e.message)}</div>`;
+  }
 }
 
 // ===== 页面加载 =====
+const savedConsoleToken = sessionStorage.getItem('alexpdf_console_token');
+if (savedConsoleToken) {
+  document.getElementById('console-api-token').value = savedConsoleToken;
+}
 renderApiExamples();
 loadHealth();
 </script>

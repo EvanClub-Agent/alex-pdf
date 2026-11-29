@@ -183,6 +183,8 @@ fn make_node(
     max_shared_queue: 2,
     cluster_secret: secret.map(String::from),
     seed_peers: Vec::new(),
+    worker_pull_enabled: false,
+    worker_gateway_url: None,
   };
   ClusterManager::with_backend(cfg, Arc::new(Semaphore::new(1)), backend, "127.0.0.1")
 }
@@ -919,6 +921,7 @@ async fn batch_http_entry_publishes_final_paths_and_reports_the_remote_executor(
   ));
   let app = Router::new()
     .route("/api/convert-batch", post(convert_batch))
+    .layer(axum::Extension(alexpdf::gateway::CallerScope::LocalControl))
     .with_state(state);
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let addr = listener.local_addr().unwrap();

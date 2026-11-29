@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Precision-machined obsidian chassis -->
+    <linearGradient id="chassis" x1="80" y1="24" x2="432" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1C1E26" />
+      <stop offset="48%" stop-color="#101116" />
+      <stop offset="100%" stop-color="#090A0E" />
+    </linearGradient>
+
+    <!-- Studio cobalt-indigo ambient light -->
+    <radialGradient id="studioGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(352 376) rotate(-132) scale(320 290)">
+      <stop offset="0%" stop-color="#475BFF" stop-opacity="0.34" />
+      <stop offset="60%" stop-color="#475BFF" stop-opacity="0.07" />
+      <stop offset="100%" stop-color="#475BFF" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Top-left architectural rim light -->
+    <linearGradient id="rimLight" x1="40" y1="32" x2="472" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFDFA" stop-opacity="0.28" />
+      <stop offset="45%" stop-color="#FFFDFA" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#7D8EFF" stop-opacity="0.24" />
+    </linearGradient>
+
+    <!-- Warm Architectural Paper (Left Ascending Ribbon) -->
+    <linearGradient id="paperWing" x1="236" y1="112" x2="132" y2="396" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFDFA" />
+      <stop offset="64%" stop-color="#F3F1ED" />
+      <stop offset="100%" stop-color="#DCE0EF" />
+    </linearGradient>
+
+    <!-- Smooth perpendicular contact shadow cast by Cobalt fold onto Ivory ribbon -->
+    <linearGradient id="foldContactShadow" x1="239" y1="162" x2="195" y2="181" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0E1D" stop-opacity="0.40" />
+      <stop offset="48%" stop-color="#0B0E1D" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#0B0E1D" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Electric Cobalt-Indigo Folded PDF Wing -->
+    <linearGradient id="cobaltRibbon" x1="226" y1="108" x2="388" y2="398" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8F9DFF" />
+      <stop offset="28%" stop-color="#5A6CFF" />
+      <stop offset="68%" stop-color="#475BFF" />
+      <stop offset="100%" stop-color="#2537D6" />
+    </linearGradient>
+
+    <!-- Precision Crossbar Fold Plane -->
+    <linearGradient id="crossbarBridge" x1="168" y1="304" x2="344" y2="304" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#19258C" />
+      <stop offset="50%" stop-color="#3D51EA" />
+      <stop offset="100%" stop-color="#172385" />
+    </linearGradient>
+
+    <clipPath id="paperWingClip">
+      <path d="M214.4 119.2C216.9 113 222.9 109 229.6 109H248L258 207L185.7 387.8C183.3 393.9 177.4 398 170.8 398H117.2C107.6 398 101.2 388.2 104.9 379.3L214.4 119.2Z" />
+    </clipPath>
+  </defs>
+
+  <!-- Outer Squircle Chassis -->
+  <rect x="24" y="24" width="464" height="464" rx="110" fill="url(#chassis)" />
+  <rect x="24" y="24" width="464" height="464" rx="110" fill="url(#studioGlow)" />
+  <rect x="26" y="26" width="460" height="460" rx="108" stroke="url(#rimLight)" stroke-width="4" />
+
+  <!-- Subtle architectural construction hairline -->
+  <rect x="64" y="64" width="384" height="384" rx="76" stroke="#FFFDFA" stroke-opacity="0.045" stroke-width="2" />
+
+  <!-- Plane 1 (Deepest): Crossbar Architectural Fold Bridge -->
+  <path d="M156 276H348L368 332H136L156 276Z" fill="url(#crossbarBridge)" />
+  <path d="M172 277.5H332" stroke="#9BA8FF" stroke-opacity="0.42" stroke-width="2" />
+
+  <!-- Plane 2 (Middle): Warm Ivory Paper Ascending Wing + Clipped Contact Shadow -->
+  <g clip-path="url(#paperWingClip)">
+    <rect x="96" y="104" width="172" height="300" fill="url(#paperWing)" />
+    <rect x="96" y="104" width="172" height="300" fill="url(#foldContactShadow)" />
+  </g>
+
+  <!-- Plane 3 (Front): Electric Cobalt-Indigo Over-Folded PDF Wing -->
+  <path d="M222.5 109H283.2C291.6 109 299.2 114.1 302.3 121.9L407.1 379.3C410.8 388.2 404.4 398 394.8 398H341.2C334.6 398 328.7 393.9 326.3 387.8L218.2 117.5C216.5 113.3 218.8 109 222.5 109Z" fill="url(#cobaltRibbon)" />
+
+  <!-- Specular Fold Highlight along the Origami Crease -->
+  <path d="M220.2 115L327.6 383.5" stroke="#C6CEFF" stroke-opacity="0.52" stroke-width="2.2" stroke-linecap="round" />
+</svg>

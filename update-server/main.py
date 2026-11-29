@@ -239,10 +239,16 @@ async def download(
             raise HTTPException(status_code=400, detail="非法 Range 头")
 
         start_str, end_str = match.group(1), match.group(2)
-        start = int(start_str) if start_str else 0
-        end = int(end_str) if end_str else file_size - 1
+        if not start_str and not end_str:
+            raise HTTPException(status_code=400, detail="非法 Range 头")
+        if start_str:
+            start = int(start_str)
+            end = min(int(end_str), file_size - 1) if end_str else file_size - 1
+        else:
+            start = max(file_size - int(end_str), 0)
+            end = file_size - 1
 
-        if start >= file_size or end >= file_size or start > end:
+        if start >= file_size or start > end:
             return JSONResponse(
                 status_code=416,
                 content={"error": "Range Not Satisfiable"},

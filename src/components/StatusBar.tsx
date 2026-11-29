@@ -24,9 +24,9 @@ export function StatusBar({
 }: StatusBarProps) {
   const versionLabel = version
     ? versionChecking
-      ? `检查更新中…`
+      ? `CHECKING…`
       : updateAvailable && latestVersion
-      ? `发现 v${latestVersion}`
+      ? `UPDATE v${latestVersion}`
       : `v${version}`
     : "";
 
@@ -37,7 +37,7 @@ export function StatusBar({
         title={serverOk ? "本地转换服务运行正常" : "本地转换服务未连接"}
       >
         <span className={clsx("status-dot", serverOk ? "ok" : "error")} aria-hidden="true" />
-        <span>{serverOk ? "服务就绪" : "服务离线"}</span>
+        <span>{serverOk ? "SERVICE ONLINE" : "OFFLINE"}</span>
       </div>
 
       {version && onVersionClick ? (
@@ -47,7 +47,7 @@ export function StatusBar({
           type="button"
           title={updateAvailable ? "点击查看并安装新版本" : "点击检查更新"}
         >
-          {updateAvailable ? <ArrowUpCircle size={14} aria-hidden="true" /> : null}
+          {updateAvailable ? <ArrowUpCircle size={13} strokeWidth={1.9} aria-hidden="true" /> : null}
           <span>{versionLabel}</span>
         </button>
       ) : null}
@@ -60,7 +60,7 @@ export function StatusBar({
           title="打开本地 Web 控制台"
           aria-label="打开本地 Web 控制台"
         >
-          <Globe size={18} />
+          <Globe size={17} strokeWidth={1.75} />
         </button>
       ) : null}
 
@@ -72,7 +72,7 @@ export function StatusBar({
           title="最小化到系统托盘"
           aria-label="最小化到系统托盘"
         >
-          <EyeOff size={18} />
+          <EyeOff size={17} strokeWidth={1.75} />
         </button>
       ) : null}
     </div>

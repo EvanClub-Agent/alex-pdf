@@ -281,6 +281,13 @@ impl ClusterManager {
     job: &LocalIngressJob,
     visited: &HashSet<String>,
   ) -> Result<PeerAttemptOutcome, ConversionError> {
+    if peer
+      .address
+      .starts_with(super::worker_hub::PULL_ADDR_PREFIX)
+    {
+      return self.worker_hub().dispatch_via_pull(self, peer, job).await;
+    }
+
     let Some(_inflight_guard) = self.enter_peer_client_inflight(&peer.node_id) else {
       return Ok(PeerAttemptOutcome::BusyRejected);
     };
@@ -531,7 +538,7 @@ impl ClusterManager {
   }
 }
 
-enum PeerAttemptOutcome {
+pub(crate) enum PeerAttemptOutcome {
   Success(RoutedConversionOutput),
   BusyRejected,
 }

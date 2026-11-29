@@ -83,7 +83,7 @@ pub fn normalize_peer_address(raw: &str, default_port: u16) -> Option<String> {
 }
 
 /// 后台常驻的 Gossip 与过期节点清理循环（即使未开启本机广播，作为消费端也可探测发现其他设备）。
-pub fn spawn_gossip_poller(manager: Arc<ClusterManager>, mut shutdown: watch::Receiver<bool>) {
+pub fn spawn_gossip_poller(manager: Arc<ClusterManager>) {
   tokio::spawn(async move {
     let client = match reqwest::Client::builder()
       .redirect(reqwest::redirect::Policy::none())
@@ -96,17 +96,9 @@ pub fn spawn_gossip_poller(manager: Arc<ClusterManager>, mut shutdown: watch::Re
 
     let mut tick = tokio::time::interval(Duration::from_secs(GOSSIP_INTERVAL_SECS));
     loop {
-      tokio::select! {
-        _ = shutdown.changed() => {
-          if *shutdown.borrow() {
-            break;
-          }
-        }
-        _ = tick.tick() => {
-          manager.prune_stale_peers(Duration::from_secs(PEER_STALE_AFTER_SECS));
-          poll_seed_and_known_peers(&manager, &client).await;
-        }
-      }
+      tick.tick().await;
+      manager.prune_stale_peers(Duration::from_secs(PEER_STALE_AFTER_SECS));
+      poll_seed_and_known_peers(&manager, &client).await;
     }
   });
 }
@@ -131,47 +123,21 @@ pub async fn run_udp_discovery(
     let _ = socket.set_multicast_loop_v4(true);
   }
 
-  let socket = Arc::new(socket);
-  let recv_socket = Arc::clone(&socket);
-  let recv_manager = Arc::clone(&manager);
-  let mut recv_shutdown = shutdown.clone();
-
-  let receiver = tokio::spawn(async move {
-    let mut buf = [0u8; 8192];
-    loop {
-      tokio::select! {
-        _ = recv_shutdown.changed() => {
-          if *recv_shutdown.borrow() {
-            break;
-          }
-        }
-        res = recv_socket.recv_from(&mut buf) => {
-          let Ok((len, src_addr)) = res else {
-            continue;
-          };
-          handle_incoming_beacon(&recv_manager, &buf[..len], src_addr);
-        }
-      }
-    }
-  });
-
+  let mut buf = [0u8; 8192];
   let mut tick = tokio::time::interval(Duration::from_secs(BEACON_INTERVAL_SECS));
   loop {
     tokio::select! {
-      _ = shutdown.changed() => {
-        if *shutdown.borrow() {
-          break;
+      _ = shutdown.changed() => break,
+      res = socket.recv_from(&mut buf) => {
+        if let Ok((len, addr)) = res {
+          handle_incoming_beacon(&manager, &buf[..len], addr);
         }
       }
       _ = tick.tick() => {
-        if manager.is_sharing_active() {
-          broadcast_beacon(&manager, &socket, bind_port).await;
-        }
+        if manager.is_sharing_active() { broadcast_beacon(&manager, &socket, bind_port).await; }
       }
     }
   }
-
-  receiver.abort();
 }
 
 async fn broadcast_beacon(manager: &ClusterManager, socket: &UdpSocket, port: u16) {

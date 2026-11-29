@@ -1,15 +1,10 @@
+import { isAxiosError } from "axios";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { cancelTask, convertBatch, getStatus } from "../services/api";
-import type { FileItem, FileResult, TaskStatusResponse } from "../types";
+import type { FileItem, TaskStatusResponse } from "../types";
 
 const POLL_INTERVAL = 900;
-
-function mapResults(results: FileResult[] | null | undefined) {
-  const map = new Map<string, FileResult>();
-  results?.forEach((item) => map.set(item.file, item));
-  return map;
-}
 
 export function useConversion(
   files: FileItem[],
@@ -26,8 +21,7 @@ export function useConversion(
   const [totalFiles, setTotalFiles] = useState(0);
   const [completedFiles, setCompletedFiles] = useState(0);
 
-  const activeNames = useRef<Set<string>>(new Set());
-  const activeIds = useRef<Set<string>>(new Set());
+  const submitted = useRef<Map<string, number>>(new Map());
 
   const addLog = useCallback((message: string) => {
     setLogs((prev) => [`${new Date().toLocaleTimeString()} ${message}`, ...prev]);
@@ -45,8 +39,7 @@ export function useConversion(
   }, []);
 
   const startBatch = useCallback(
-    async (outputFolder?: string) => {
-      const selected = files.filter((item) => item.selected);
+    async (outputFolder?: string, selected = files.filter((item) => item.selected)) => {
       if (!selected.length) {
         setError("请先选择要转换的文件");
         return;
@@ -59,13 +52,13 @@ export function useConversion(
       setTotalFiles(selected.length);
       setCompletedFiles(0);
 
-      activeIds.current = new Set(selected.map((item) => item.id));
-      activeNames.current = new Set(selected.map((item) => item.name));
+      const indices = new Map(selected.map((item, index) => [item.id, index]));
+      submitted.current = indices;
 
       updateFiles((prev) =>
         prev.map((item) =>
-          activeIds.current.has(item.id)
-            ? { ...item, status: "processing", error: undefined }
+          indices.has(item.id)
+            ? { ...item, status: "processing", output: undefined, error: undefined, errorCode: undefined, durationMs: undefined, executedBy: undefined }
             : item
         )
       );
@@ -86,6 +79,7 @@ export function useConversion(
         addLog("任务已提交，等待处理...");
       } catch (err) {
         const message = err instanceof Error ? err.message : "启动转换失败";
+        updateFiles((prev) => prev.map((item) => indices.has(item.id) ? { ...item, status: "failed", error: message } : item));
         setError(message);
         setStatus("failed");
         addLog(`错误: ${message}`);
@@ -100,13 +94,17 @@ export function useConversion(
     }
 
     let active = true;
+    let checking = false;
     const interval = setInterval(async () => {
+      if (checking) return;
+      checking = true;
       try {
         const statusResponse: TaskStatusResponse = await getStatus(taskId);
         if (!active) {
           return;
         }
 
+        setError(null);
         setProgress(statusResponse.progress);
         setCurrentFile(statusResponse.current_file ?? null);
         const nextStatus: UiStatus =
@@ -120,24 +118,26 @@ export function useConversion(
           statusResponse.status === "failed" ||
           statusResponse.status === "cancelled"
         ) {
-          const resultMap = mapResults(statusResponse.results);
+          const indices = submitted.current;
           updateFiles((prev) =>
             prev.map((item) => {
-              if (!activeNames.current.has(item.name)) {
+              const index = indices.get(item.id);
+              if (index === undefined) {
                 return item;
               }
-              const result = resultMap.get(item.name);
+              const result = statusResponse.results?.[index];
               if (!result) {
                 return {
                   ...item,
-                  status: statusResponse.status === "completed" ? "success" : "failed",
-                  error: statusResponse.error ?? item.error,
+                  status: "failed",
+                  selected: false,
+                  error: statusResponse.error ?? "任务未返回该文件的结果",
                   errorCode: statusResponse.error_code ?? item.errorCode
                 };
               }
               return {
                 ...item,
-                status: result.status === "success" ? "success" : "failed",
+                status: result.status === "success" || result.status === "skipped" ? result.status : "failed",
                 output: result.output ?? undefined,
                 error: result.error ?? undefined,
                 errorCode: result.error_code ?? undefined,
@@ -160,12 +160,21 @@ export function useConversion(
           setCancelling(false);
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : "状态查询失败";
-        setError(message);
-        setStatus("failed");
-        addLog(`错误: ${message}`);
-        clearInterval(interval);
-        setTaskId(null);
+        if (!active) return;
+        if (isAxiosError(err) && err.response?.status === 404) {
+          const message = "服务中找不到该任务，请重新提交";
+          const indices = submitted.current;
+          updateFiles((prev) => prev.map((item) => indices.has(item.id) ? { ...item, status: "failed", error: message } : item));
+          setError(message);
+          setStatus("failed");
+          setTaskId(null);
+          setCancelling(false);
+          clearInterval(interval);
+          return;
+        }
+        setError(`状态查询失败，将自动重试：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        checking = false;
       }
     }, POLL_INTERVAL);
 

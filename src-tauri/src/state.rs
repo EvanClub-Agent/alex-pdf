@@ -1,3 +1,4 @@
+use crate::gateway::CallerScope;
 use chrono::{DateTime, Local};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,7 @@ pub const FINISHED_TASK_TTL_SECS: i64 = 3600;
 #[derive(Debug, Clone)]
 pub struct TaskInfo {
   pub id: Uuid,
+  pub(crate) source: CallerScope,
   pub status: TaskState,
   pub progress: u8,
   pub total_files: usize,
@@ -80,9 +82,10 @@ pub struct TaskInfo {
 }
 
 impl TaskInfo {
-  pub fn new(id: Uuid, total_files: usize) -> Self {
+  pub fn new(id: Uuid, total_files: usize, source: CallerScope) -> Self {
     Self {
       id,
+      source,
       status: TaskState::Pending,
       progress: 0,
       total_files,
@@ -166,6 +169,7 @@ pub struct TaskStatusResponse {
   pub current_file: Option<String>,
   pub total_files: usize,
   pub completed_files: usize,
+  /// 批量结果的下标对应原始请求中该文件或 URL 的位置。
   pub results: Option<Vec<FileResult>>,
   pub error: Option<String>,
   pub error_code: Option<String>,
@@ -204,6 +208,7 @@ pub struct AppState {
   pub update_cancel_flag: Arc<AtomicBool>,
   pub history: Arc<crate::history::HistoryStore>,
   pub cluster: Arc<crate::cluster::ClusterManager>,
+  pub gateway: Arc<crate::gateway::GatewayManager>,
 }
 
 impl AppState {
@@ -213,8 +218,9 @@ impl AppState {
 
   pub fn with_history(history: Arc<crate::history::HistoryStore>) -> Self {
     let conversion_limit = Arc::new(Semaphore::new(1));
-    let cluster_cfg = crate::settings::read_desktop_settings().cluster;
-    let cluster = crate::cluster::ClusterManager::new(cluster_cfg, conversion_limit.clone());
+    let desktop = crate::settings::read_desktop_settings();
+    let cluster = crate::cluster::ClusterManager::new(desktop.cluster, conversion_limit.clone());
+    let gateway = crate::gateway::GatewayManager::new(desktop.gateway, desktop.api_token);
     Self {
       tasks: DashMap::new(),
       conversion_limit,
@@ -222,6 +228,7 @@ impl AppState {
       update_cancel_flag: Arc::new(AtomicBool::new(false)),
       history,
       cluster,
+      gateway,
     }
   }
 
@@ -230,6 +237,17 @@ impl AppState {
     conversion_limit: Arc<Semaphore>,
     cluster: Arc<crate::cluster::ClusterManager>,
   ) -> Self {
+    let desktop = crate::settings::read_desktop_settings();
+    let gateway = crate::gateway::GatewayManager::new(desktop.gateway, desktop.api_token);
+    Self::with_components(history, conversion_limit, cluster, gateway)
+  }
+
+  pub fn with_components(
+    history: Arc<crate::history::HistoryStore>,
+    conversion_limit: Arc<Semaphore>,
+    cluster: Arc<crate::cluster::ClusterManager>,
+    gateway: Arc<crate::gateway::GatewayManager>,
+  ) -> Self {
     Self {
       tasks: DashMap::new(),
       conversion_limit,
@@ -237,12 +255,13 @@ impl AppState {
       update_cancel_flag: Arc::new(AtomicBool::new(false)),
       history,
       cluster,
+      gateway,
     }
   }
 
-  pub fn create_task(&self, total_files: usize) -> Uuid {
+  pub fn create_task(&self, total_files: usize, source: CallerScope) -> Uuid {
     let id = Uuid::new_v4();
-    self.tasks.insert(id, TaskInfo::new(id, total_files));
+    self.tasks.insert(id, TaskInfo::new(id, total_files, source));
     id
   }
 
@@ -252,18 +271,19 @@ impl AppState {
 
   /// 标记任务为取消并返回是否真正进行了状态切换。
   /// 若任务已完成 / 已失败 / 已取消，则只设置 flag 但不改变最终状态。
-  pub fn request_cancel(&self, id: Uuid) -> bool {
-    let Some(mut entry) = self.tasks.get_mut(&id) else {
-      return false;
-    };
+  pub fn request_cancel(&self, id: Uuid, caller: CallerScope) -> Option<bool> {
+    let mut entry = self.tasks.get_mut(&id)?;
+    if !caller.permits(entry.source) {
+      return None;
+    }
     entry.cancel_flag.store(true, Ordering::SeqCst);
     if matches!(entry.status, TaskState::Pending | TaskState::Processing) {
       entry.status = TaskState::Cancelled;
       entry.error = Some("任务已取消".to_string());
       entry.error_code = Some("cancelled".to_string());
-      true
+      Some(true)
     } else {
-      false
+      Some(false)
     }
   }
 
@@ -276,16 +296,12 @@ impl AppState {
     }
   }
 
-  pub fn get_task_response(&self, id: Uuid) -> Option<TaskStatusResponse> {
-    self.tasks.get(&id).map(|entry| entry.to_response())
-  }
-
   /// 优先从内存读取活跃或近期任务，若已被内存淘汰（或服务曾重启）则透明回源 SQLite 历史库。
-  pub async fn resolve_task(&self, id: Uuid) -> Option<TaskStatusResponse> {
-    if let Some(in_mem) = self.get_task_response(id) {
-      return Some(in_mem);
+  pub async fn resolve_task(&self, id: Uuid, caller: CallerScope) -> Option<TaskStatusResponse> {
+    if let Some(task) = self.tasks.get(&id) {
+      return caller.permits(task.source).then(|| task.to_response());
     }
-    self.history.get(id).await
+    self.history.get(id, caller).await
   }
 
   /// 淘汰已落盘的超期或超量终态任务，绝不触碰 Pending / Processing 活跃任务。
@@ -339,16 +355,14 @@ impl AppState {
 
   /// 任务进入终态后调用：把当前快照异步写入历史文件，执行内存上限淘汰，并按需触发 webhook 回调。
   pub fn record_history(self: &Arc<Self>, id: Uuid) {
-    let Some(snapshot) = self.get_task_response(id) else {
-      return;
-    };
-    let webhook_url = self
-      .tasks
-      .get(&id)
-      .and_then(|t| t.webhook_url.clone());
+    let Some(task) = self.tasks.get(&id) else { return };
+    let snapshot = task.to_response();
+    let source = task.source;
+    let webhook_url = task.webhook_url.clone();
+    drop(task);
     let state = Arc::clone(self);
     tokio::spawn(async move {
-      match state.history.append(&snapshot).await {
+      match state.history.append(&snapshot, source).await {
         Ok(()) => {
           state.update_task(id, |t| t.persisted = true);
           state.prune_finished_tasks();
@@ -381,13 +395,13 @@ mod tests {
     let state = Arc::new(AppState::with_history(Arc::new(
       crate::history::HistoryStore::with_path(dir.path().to_owned())
     )));
-    let id = state.create_task(1);
+    let id = state.create_task(1, CallerScope::LocalControl);
     state.update_task(id, |task| task.finalize(0));
     state.record_history(id);
     tokio::task::yield_now().await;
     assert!(!state.tasks.get(&id).unwrap().persisted);
     state.prune_finished_tasks_with_limits(Local::now(), 0, 0);
-    assert_eq!(state.resolve_task(id).await.unwrap().status, TaskState::Completed);
+    assert_eq!(state.resolve_task(id, CallerScope::LocalControl).await.unwrap().status, TaskState::Completed);
   }
 
   #[tokio::test]
@@ -396,43 +410,41 @@ mod tests {
     let store = Arc::new(crate::history::HistoryStore::with_path(dir.join("history.sqlite")));
     let state = Arc::new(AppState::with_history(store));
 
-    let active_pending = state.create_task(1);
-    let active_processing = state.create_task(1);
+    let active_pending = state.create_task(1, CallerScope::LocalControl);
+    let active_processing = state.create_task(1, CallerScope::LocalControl);
     state.update_task(active_processing, |t| t.status = TaskState::Processing);
 
-    let unpersisted_done = state.create_task(1);
+    let unpersisted_done = state.create_task(1, CallerScope::LocalControl);
     state.update_task(unpersisted_done, |t| t.finalize(0));
 
     let base_now = Local::now();
-    let expired_done = state.create_task(1);
+    let expired_done = state.create_task(1, CallerScope::LocalControl);
     state.update_task(expired_done, |t| {
       t.finalize(0);
       t.finished_at = Some(base_now - ChronoDuration::seconds(120));
       t.persisted = true;
     });
-    let expired_snapshot = state.get_task_response(expired_done).unwrap();
-    state.history.append(&expired_snapshot).await.unwrap();
+    let expired_snapshot = state.tasks.get(&expired_done).unwrap().to_response();
+    state.history.append(&expired_snapshot, CallerScope::LocalControl).await.unwrap();
 
-    let old_done = state.create_task(1);
+    let old_done = state.create_task(1, CallerScope::LocalControl);
     state.update_task(old_done, |t| {
       t.finalize(0);
       t.finished_at = Some(base_now - ChronoDuration::seconds(20));
       t.persisted = true;
     });
-    state
-      .history
-      .append(&state.get_task_response(old_done).unwrap())
+    let old_snapshot = state.tasks.get(&old_done).unwrap().to_response();
+    state.history.append(&old_snapshot, CallerScope::LocalControl)
       .await.unwrap();
 
-    let recent_done = state.create_task(1);
+    let recent_done = state.create_task(1, CallerScope::LocalControl);
     state.update_task(recent_done, |t| {
       t.finalize(0);
       t.finished_at = Some(base_now - ChronoDuration::seconds(5));
       t.persisted = true;
     });
-    state
-      .history
-      .append(&state.get_task_response(recent_done).unwrap())
+    let recent_snapshot = state.tasks.get(&recent_done).unwrap().to_response();
+    state.history.append(&recent_snapshot, CallerScope::LocalControl)
       .await.unwrap();
 
     // TTL = 60s（淘汰 expired_done），且最多保留 1 条已落盘终态（淘汰较旧的 old_done，保留 recent_done）。
@@ -446,7 +458,7 @@ mod tests {
     assert!(!state.tasks.contains_key(&old_done));
 
     // 已从内存淘汰的任务仍可通过 resolve_task 透明回源 SQLite。
-    let fallback = state.resolve_task(expired_done).await.expect("fallback from sqlite");
+    let fallback = state.resolve_task(expired_done, CallerScope::LocalControl).await.expect("fallback from sqlite");
     assert_eq!(fallback.status, TaskState::Completed);
 
     let _ = std::fs::remove_dir_all(&dir);

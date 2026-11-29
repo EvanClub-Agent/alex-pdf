@@ -1,11 +1,14 @@
+use std::sync::Arc;
+
 use serde::Serialize;
 use tauri::{
   menu::{Menu, MenuItem, PredefinedMenuItem},
   tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-  AppHandle, Manager, Runtime,
+  AppHandle, Manager, Runtime, State,
 };
 
 use crate::settings::{self, DesktopSettings};
+use crate::state::AppState;
 use crate::wps_com::types::Engine;
 
 const MAIN_WINDOW_LABEL: &str = "main";
@@ -106,39 +109,43 @@ pub fn set_engine(engine: Engine) -> Result<DesktopSettingsResponse, String> {
 }
 
 #[tauri::command]
-pub fn get_api_token() -> Result<ApiTokenResponse, String> {
-  let current = settings::read_desktop_settings();
+pub fn get_api_token(state: State<'_, Arc<AppState>>) -> Result<ApiTokenResponse, String> {
+  let token = state.gateway.api_token();
   Ok(ApiTokenResponse {
-    enabled: current.api_token.is_some(),
-    token: current.api_token,
+    enabled: token.is_some(),
+    token,
   })
 }
 
 #[tauri::command]
-pub fn set_api_token_enabled(enabled: bool) -> Result<ApiTokenResponse, String> {
-  let mut current = settings::read_desktop_settings();
-  if enabled {
-    if current.api_token.is_none() {
-      current.api_token = Some(settings::generate_api_token());
-    }
+pub fn set_api_token_enabled(
+  state: State<'_, Arc<AppState>>,
+  enabled: bool,
+) -> Result<ApiTokenResponse, String> {
+  let next_token = if enabled {
+    Some(
+      state
+        .gateway
+        .api_token()
+        .unwrap_or_else(settings::generate_api_token),
+    )
   } else {
-    current.api_token = None;
-  }
-  settings::write_desktop_settings(&current).map_err(|err| err.to_string())?;
+    None
+  };
+  state.gateway.save_api_token(next_token.clone())?;
   Ok(ApiTokenResponse {
-    enabled: current.api_token.is_some(),
-    token: current.api_token,
+    enabled: next_token.is_some(),
+    token: next_token,
   })
 }
 
 #[tauri::command]
-pub fn regenerate_api_token() -> Result<ApiTokenResponse, String> {
-  let mut current = settings::read_desktop_settings();
-  current.api_token = Some(settings::generate_api_token());
-  settings::write_desktop_settings(&current).map_err(|err| err.to_string())?;
+pub fn regenerate_api_token(state: State<'_, Arc<AppState>>) -> Result<ApiTokenResponse, String> {
+  let next_token = settings::generate_api_token();
+  state.gateway.save_api_token(Some(next_token.clone()))?;
   Ok(ApiTokenResponse {
     enabled: true,
-    token: current.api_token,
+    token: Some(next_token),
   })
 }
 
@@ -212,9 +219,7 @@ fn update_desktop_settings<F>(mutator: F) -> Result<DesktopSettingsResponse, Str
 where
   F: FnOnce(&mut DesktopSettings),
 {
-  let mut desktop_settings = settings::read_desktop_settings();
-  mutator(&mut desktop_settings);
-  settings::write_desktop_settings(&desktop_settings).map_err(|err| err.to_string())?;
+  settings::modify_desktop_settings(mutator).map_err(|err| err.to_string())?;
   build_desktop_settings_response()
 }
 

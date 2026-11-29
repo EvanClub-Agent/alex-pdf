@@ -6,6 +6,7 @@
 //!   task_id    TEXT PRIMARY KEY,
 //!   status     TEXT NOT NULL,
 //!   started_at TEXT NOT NULL,
+//!   source     TEXT,           -- 旧版记录缺少来源，保留 NULL
 //!   payload    TEXT NOT NULL    -- 完整序列化的 TaskStatusResponse JSON
 //! );
 //! ```
@@ -22,6 +23,7 @@ use rusqlite::{params, Connection};
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::gateway::CallerScope;
 use crate::state::TaskStatusResponse;
 
 const SQLITE_FILE: &str = "history.sqlite";
@@ -64,7 +66,7 @@ impl HistoryStore {
     if let Some(parent) = path.parent() {
       let _ = std::fs::create_dir_all(parent);
     }
-    let conn = match Connection::open(&path) {
+    let mut conn = match Connection::open(&path) {
       Ok(c) => c,
       Err(err) => {
         warn!("history open failed: {}", err);
@@ -74,7 +76,7 @@ impl HistoryStore {
         };
       }
     };
-    if let Err(err) = init_schema(&conn) {
+    if let Err(err) = init_schema(&mut conn) {
       warn!("history schema init failed: {}", err);
       return Self {
         conn: None,
@@ -104,20 +106,20 @@ impl HistoryStore {
     }
   }
 
-  pub async fn append(&self, entry: &TaskStatusResponse) -> anyhow::Result<()> {
+  pub async fn append(&self, entry: &TaskStatusResponse, source: CallerScope) -> anyhow::Result<()> {
     let connection = self.conn.as_ref().ok_or_else(|| anyhow::anyhow!("历史数据库不可用"))?;
     let payload = serde_json::to_string(entry)?;
     let conn = connection.lock().unwrap();
     conn.execute(
-      "INSERT OR REPLACE INTO tasks (task_id, status, started_at, payload)
-       VALUES (?1, ?2, ?3, ?4)",
-      params![entry.task_id, entry.status.as_str(), entry.started_at, payload],
+      "INSERT OR REPLACE INTO tasks (task_id, status, started_at, payload, source)
+       VALUES (?1, ?2, ?3, ?4, ?5)",
+      params![entry.task_id, entry.status.as_str(), entry.started_at, payload, source.as_str()],
     )?;
     prune_excess_rows(&conn, self.max_rows);
     Ok(())
   }
 
-  pub async fn get(&self, task_id: Uuid) -> Option<TaskStatusResponse> {
+  pub async fn get(&self, task_id: Uuid, caller: CallerScope) -> Option<TaskStatusResponse> {
     let Some(conn) = self.conn.as_ref() else {
       return None;
     };
@@ -125,24 +127,24 @@ impl HistoryStore {
     let conn = conn.lock().unwrap();
     let payload: Option<String> = conn
       .query_row(
-        "SELECT payload FROM tasks WHERE task_id = ?1",
-        params![id_str],
+        "SELECT payload FROM tasks WHERE task_id = ?1 AND (?2 IS NULL OR source = ?2)",
+        params![id_str, caller.history_source_filter()],
         |row| row.get(0),
       )
       .ok();
     payload.and_then(|raw| serde_json::from_str::<TaskStatusResponse>(&raw).ok())
   }
 
-  pub async fn status_counts(&self) -> HistoryStatusCounts {
+  pub async fn status_counts(&self, caller: CallerScope) -> HistoryStatusCounts {
     let Some(conn) = self.conn.as_ref() else {
       return HistoryStatusCounts::default();
     };
     let conn = conn.lock().unwrap();
     let mut counts = HistoryStatusCounts::default();
-    let Ok(mut stmt) = conn.prepare("SELECT status, COUNT(*) FROM tasks GROUP BY status") else {
+    let Ok(mut stmt) = conn.prepare("SELECT status, COUNT(*) FROM tasks WHERE (?1 IS NULL OR source = ?1) GROUP BY status") else {
       return counts;
     };
-    let Ok(rows) = stmt.query_map([], |row| {
+    let Ok(rows) = stmt.query_map([caller.history_source_filter()], |row| {
       Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
     }) else {
       return counts;
@@ -244,17 +246,28 @@ impl HistoryStore {
   }
 }
 
-fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
-  conn.execute_batch(
+fn init_schema(conn: &mut Connection) -> rusqlite::Result<()> {
+  let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+  tx.execute_batch(
     "CREATE TABLE IF NOT EXISTS tasks (
        task_id    TEXT PRIMARY KEY,
        status     TEXT NOT NULL,
        started_at TEXT NOT NULL,
-       payload    TEXT NOT NULL
+       payload    TEXT NOT NULL,
+       source     TEXT
      );
      CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
      CREATE INDEX IF NOT EXISTS idx_tasks_started_at ON tasks(started_at);",
-  )
+  )?;
+  let has_source: bool = tx.query_row(
+    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'source')",
+    [], |row| row.get(0),
+  )?;
+  if !has_source {
+    // 旧版 SQLite 和 JSONL 均没有可信来源。NULL 记录只对本机控制台可见。
+    tx.execute("ALTER TABLE tasks ADD COLUMN source TEXT", [])?;
+  }
+  tx.commit()
 }
 
 fn import_jsonl(conn: &Connection, path: &std::path::Path) -> rusqlite::Result<usize> {
@@ -270,9 +283,10 @@ fn import_jsonl(conn: &Connection, path: &std::path::Path) -> rusqlite::Result<u
     let Ok(entry) = serde_json::from_str::<TaskStatusResponse>(trimmed) else {
       continue;
     };
-    tx.execute(
-      "INSERT OR REPLACE INTO tasks (task_id, status, started_at, payload)
-       VALUES (?1, ?2, ?3, ?4)",
+    // 导入可重试。若 SQLite 已有该任务，保留其来源和较新的终态快照。
+    count += tx.execute(
+      "INSERT INTO tasks (task_id, status, started_at, payload)
+       VALUES (?1, ?2, ?3, ?4) ON CONFLICT(task_id) DO NOTHING",
       params![
         entry.task_id,
         entry.status.as_str(),
@@ -280,7 +294,6 @@ fn import_jsonl(conn: &Connection, path: &std::path::Path) -> rusqlite::Result<u
         trimmed
       ],
     )?;
-    count += 1;
   }
   tx.commit()?;
   Ok(count)
@@ -356,6 +369,41 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn migrating_unattributed_history_keeps_it_desktop_only_after_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(SQLITE_FILE);
+    let old = sample_entry(Uuid::new_v4(), TaskState::Completed, "2026-01-01", None);
+    let imported = sample_entry(Uuid::new_v4(), TaskState::Completed, "2026-01-02", None);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE tasks (
+      task_id TEXT PRIMARY KEY, status TEXT NOT NULL, started_at TEXT NOT NULL, payload TEXT NOT NULL
+    )").unwrap();
+    conn.execute("INSERT INTO tasks VALUES (?1, ?2, ?3, ?4)", params![
+      old.task_id, old.status.as_str(), old.started_at, serde_json::to_string(&old).unwrap(),
+    ]).unwrap();
+    drop(conn);
+    std::fs::write(dir.path().join(LEGACY_JSONL_FILE), serde_json::to_string(&imported).unwrap()).unwrap();
+
+    let store = HistoryStore::open_internal(path.clone(), MAX_HISTORY_ROWS, true);
+    let gateway_id = Uuid::new_v4();
+    let gateway_task = sample_entry(gateway_id, TaskState::Completed, "2026-01-03", None);
+    store.append(&gateway_task, CallerScope::LanGateway).await.unwrap();
+    drop(store);
+
+    // 即使旧文件再次出现同一 ID，也不能抹掉新版记录的归属。
+    std::fs::write(dir.path().join(LEGACY_JSONL_FILE), serde_json::to_string(&gateway_task).unwrap()).unwrap();
+    let reopened = HistoryStore::open_internal(path, MAX_HISTORY_ROWS, true);
+    for legacy in [old, imported] {
+      let id = Uuid::parse_str(&legacy.task_id).unwrap();
+      assert!(reopened.get(id, CallerScope::LocalControl).await.is_some());
+      assert!(reopened.get(id, CallerScope::LanGateway).await.is_none());
+    }
+    assert!(reopened.get(gateway_id, CallerScope::LanGateway).await.is_some());
+    assert_eq!(reopened.status_counts(CallerScope::LanGateway).await.completed, 1);
+    assert_eq!(reopened.status_counts(CallerScope::LocalControl).await.completed, 3);
+  }
+
+  #[tokio::test]
   async fn supports_primary_key_lookup_counts_output_check_and_cap_pruning() {
     let dir = std::env::temp_dir().join(format!("alexpdf-history-test-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -372,10 +420,10 @@ mod tests {
     let id4 = Uuid::new_v4();
 
     store
-      .append(&sample_entry(id1, TaskState::Completed, "2026-01-01T00:00:01+08:00", None))
+      .append(&sample_entry(id1, TaskState::Completed, "2026-01-01T00:00:01+08:00", None), CallerScope::LocalControl)
       .await.unwrap();
     store
-      .append(&sample_entry(id2, TaskState::Failed, "2026-01-01T00:00:02+08:00", None))
+      .append(&sample_entry(id2, TaskState::Failed, "2026-01-01T00:00:02+08:00", None), CallerScope::LocalControl)
       .await.unwrap();
     store
       .append(&sample_entry(
@@ -383,19 +431,19 @@ mod tests {
         TaskState::Completed,
         "2026-01-01T00:00:03+08:00",
         Some(pdf_path.display().to_string()),
-      ))
+      ), CallerScope::LocalControl)
       .await.unwrap();
     store
-      .append(&sample_entry(id4, TaskState::Cancelled, "2026-01-01T00:00:04+08:00", None))
+      .append(&sample_entry(id4, TaskState::Cancelled, "2026-01-01T00:00:04+08:00", None), CallerScope::LocalControl)
       .await.unwrap();
 
     // 超过容量上限 3 后，最早的 id1 应被自动裁剪，最新的 3 条保留。
-    assert!(store.get(id1).await.is_none());
-    assert!(store.get(id2).await.is_some());
-    assert!(store.get(id3).await.is_some());
-    assert!(store.get(id4).await.is_some());
+    assert!(store.get(id1, CallerScope::LocalControl).await.is_none());
+    assert!(store.get(id2, CallerScope::LocalControl).await.is_some());
+    assert!(store.get(id3, CallerScope::LocalControl).await.is_some());
+    assert!(store.get(id4, CallerScope::LocalControl).await.is_some());
 
-    let counts = store.status_counts().await;
+    let counts = store.status_counts(CallerScope::LocalControl).await;
     assert_eq!(
       counts,
       HistoryStatusCounts {

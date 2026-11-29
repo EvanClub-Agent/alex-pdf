@@ -140,6 +140,30 @@ async fn scan_folder(
   Ok(())
 }
 
+// Keep the source extension for Office. This directory stays recoverable after a process crash.
+fn claim_source(src: &Path) -> std::io::Result<PathBuf> {
+  let parent = src.parent().ok_or_else(|| std::io::Error::other("源文件缺少父目录"))?;
+  let staging = tempfile::Builder::new().prefix(".alexpdf-watch-").tempdir_in(parent)?;
+  let name = src.file_name().ok_or_else(|| std::io::Error::other("源文件缺少名称"))?;
+  let input = staging.path().join(name);
+  std::fs::rename(src, &input)?;
+  let _ = staging.keep();
+  Ok(input)
+}
+
+fn release_source(input: &Path, original: &Path, converted: bool) -> std::io::Result<()> {
+  if converted {
+    std::fs::remove_file(input)?;
+  } else {
+    let mut claimed = tempfile::TempPath::try_from_path(input)?;
+    // Failed restoration must leave the user's only copy in the recovery directory.
+    claimed.disable_cleanup(true);
+    claimed.persist_noclobber(original).map_err(|err| err.error)?;
+  }
+  if let Some(dir) = input.parent() { let _ = std::fs::remove_dir(dir); }
+  Ok(())
+}
+
 async fn run_conversion(
   state: Arc<AppState>,
   src: PathBuf,
@@ -161,7 +185,7 @@ async fn run_conversion(
   };
 
   // 先登记为 Pending，直接交由 ClusterRouter 智能决策本机执行或溢出至局域网空闲节点。
-  let task_id = state.create_task(1);
+  let task_id = state.create_task(1, crate::gateway::CallerScope::LocalControl);
   state.update_task(task_id, |t| {
     t.current_file = Some(file_name.clone());
   });
@@ -185,23 +209,33 @@ async fn run_conversion(
     t.status = TaskState::Processing;
   });
 
+  let input = if delete_source {
+    match claim_source(&src) {
+      Ok(path) => path,
+      Err(err) => {
+        state.update_task(task_id, |t| t.finalize_failed(format!("无法取得监控源文件：{err}"), "io_error".into()));
+        state.record_history(task_id);
+        return;
+      }
+    }
+  } else {
+    src.clone()
+  };
   let job = LocalIngressJob {
     kind,
     engine: None,
     original_name: file_name.clone(),
-    input_path: src.clone(),
+    input_path: input.clone(),
     output_path: target_path,
     cancel: cancel_flag,
   };
   let result = crate::handlers::convert::dispatch_file(&state, job, settings::read_collision_strategy()).await;
 
+  let converted = result.as_ref().is_ok_and(FileResult::is_success);
+  let cleanup_error = if delete_source { release_source(&input, &src, converted).err() } else { None };
   match result {
     Ok(result) => {
-      let converted = result.is_success();
       state.update_task(task_id, |task| task.finalize_single(result));
-      if converted && delete_source {
-        let _ = tokio::fs::remove_file(&src).await;
-      }
     }
     Err(err) => {
       state.update_task(task_id, |t| {
@@ -219,13 +253,39 @@ async fn run_conversion(
       });
     }
   }
+  if let Some(err) = cleanup_error {
+    state.update_task(task_id, |t| {
+      let message = format!("源文件仍保存在 {}，请手动取回（{}）", input.display(), err);
+      let message = t.error.take().map_or_else(|| message.clone(), |prior| format!("{prior}。{message}"));
+      t.finalize_failed(message, "io_error".into());
+    });
+  }
   state.record_history(task_id);
-  let _: &Path = &dst_dir;
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn finishing_a_claimed_source_preserves_new_arrivals() {
+    for converted in [true, false] {
+      let dir = tempfile::tempdir().unwrap();
+      let original = dir.path().join("report.docx");
+      std::fs::write(&original, b"first").unwrap();
+      let input = claim_source(&original).unwrap();
+      std::fs::write(&original, b"second").unwrap();
+      let release = release_source(&input, &original, converted);
+      assert_eq!(std::fs::read(&original).unwrap(), b"second");
+      if converted {
+        release.unwrap();
+        assert!(!input.exists());
+      } else {
+        assert!(release.is_err());
+        assert_eq!(std::fs::read(&input).unwrap(), b"first");
+      }
+    }
+  }
 
   #[test]
   fn resets_processed_flag_when_file_size_or_mtime_changes() {

@@ -21,7 +21,7 @@ npm run tauri dev
 | --- | --- |
 | README 或截图 | 在 Markdown 预览中打开中英文首页，点击截图、徽章和内部链接。 |
 | React 界面 | 运行 `npm run build`。交互改动请在桌面应用中验证，并附上相关截图。 |
-| Rust 或本机 API | 运行 `cargo test --locked --manifest-path src-tauri/Cargo.toml`。改动转换逻辑时，在 Windows 使用无敏感信息的小样本验证，并注明引擎、输入格式及结果。 |
+| Rust、本机 API、集群或网关功能 | 运行 `cargo test --locked --manifest-path src-tauri/Cargo.toml`。新增或修改功能/接口时，必须同步更新内嵌 Web 文档（`src-tauri/src/web/index.html`）、OpenAPI 定义（`src-tauri/src/openapi.rs`）及中英文 `README`。改动转换逻辑时，在 Windows 使用无敏感信息的小样本验证，并注明引擎、输入格式及结果。 |
 | 安装或打包 | 在 Windows 运行 `npm run tauri build -- --bundles nsis -- --locked`，检查 `src-tauri/target/release/bundle/nsis/` 中的安装包。 |
 
 Windows CI 会进行前端构建、Rust 测试和安装包构建。若问题只在某个 Office/WPS 版本中出现，请在反馈中给出该版本。可直接查看 [Windows CI 配置](.github/workflows/windows.yml)。

@@ -9,7 +9,7 @@
 //!   converter tasks --limit 20
 //!   converter diagnostics
 //!
-//! Token：优先读环境变量 PDF_CONVERTER_API_TOKEN，否则尝试读
+//! 命令行令牌优先于 PDF_CONVERTER_API_TOKEN。仅连接本机且未显式配置时，读取
 //! `%APPDATA%/com.wordtopdf.converter/desktop_settings.json` 中的 api_token。
 
 use std::path::{Path, PathBuf};
@@ -107,7 +107,7 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
     .base_url
     .clone()
     .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
-  let token = resolve_token(cli.token.as_deref());
+  let token = resolve_token(cli.token.as_deref(), &base_url);
   let client = build_client(&token)?;
 
   match &cli.command {
@@ -141,7 +141,7 @@ fn build_client(token: &Option<String>) -> anyhow::Result<Client> {
   Ok(Client::builder().default_headers(headers).build()?)
 }
 
-fn resolve_token(cli_token: Option<&str>) -> Option<String> {
+fn resolve_token(cli_token: Option<&str>, base_url: &str) -> Option<String> {
   if let Some(t) = cli_token {
     return Some(t.to_string());
   }
@@ -150,7 +150,7 @@ fn resolve_token(cli_token: Option<&str>) -> Option<String> {
       return Some(t);
     }
   }
-  read_token_from_config()
+  if is_loopback_base_url(base_url) { read_token_from_config() } else { None }
 }
 
 fn read_token_from_config() -> Option<String> {
@@ -209,8 +209,8 @@ fn cmd_convert(
   if let Some(e) = engine {
     url.push_str(&format!("&engine={}", e));
   }
-  let resp = client.post(url).multipart(form).send()?.error_for_status()?;
-  emit(json_mode, resp.text()?)
+  let resp = client.post(url).multipart(form).send()?;
+  emit_conversion(json_mode, resp)
 }
 
 fn cmd_batch(
@@ -232,8 +232,8 @@ fn cmd_batch(
   if let Some(e) = engine {
     url.push_str(&format!("&engine={}", e));
   }
-  let resp = client.post(url).multipart(form).send()?.error_for_status()?;
-  emit(json_mode, resp.text()?)
+  let resp = client.post(url).multipart(form).send()?;
+  emit_conversion(json_mode, resp)
 }
 
 fn cmd_url(
@@ -253,9 +253,8 @@ fn cmd_url(
   let resp = client
     .post(format!("{}/api/convert-from-url?async=false", base_url))
     .json(&body)
-    .send()?
-    .error_for_status()?;
-  emit(json_mode, resp.text()?)
+    .send()?;
+  emit_conversion(json_mode, resp)
 }
 
 fn cmd_batch_url(
@@ -273,9 +272,8 @@ fn cmd_batch_url(
   let resp = client
     .post(format!("{}/api/convert-batch-from-urls?async=false", base_url))
     .json(&body)
-    .send()?
-    .error_for_status()?;
-  emit(json_mode, resp.text()?)
+    .send()?;
+  emit_conversion(json_mode, resp)
 }
 
 fn cmd_status(client: &Client, base_url: &str, task_id: &str, json_mode: bool) -> anyhow::Result<()> {
@@ -323,6 +321,18 @@ fn cmd_diagnostics(client: &Client, base_url: &str, json_mode: bool) -> anyhow::
     .send()?
     .error_for_status()?;
   emit(json_mode, resp.text()?)
+}
+
+fn emit_conversion(json_mode: bool, response: reqwest::blocking::Response) -> anyhow::Result<()> {
+  let status = response.status();
+  let body = response.text()?;
+  #[derive(Deserialize)]
+  struct Outcome { success: bool }
+  let outcome = serde_json::from_str::<Outcome>(&body);
+  emit(json_mode, body)?;
+  anyhow::ensure!(status.is_success(), "转换服务返回 HTTP {}", status);
+  anyhow::ensure!(outcome?.success, "转换失败，详情见响应");
+  Ok(())
 }
 
 fn emit(json_mode: bool, body: String) -> anyhow::Result<()> {

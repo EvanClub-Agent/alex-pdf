@@ -17,7 +17,7 @@ const OFFICE_ACCEPT = {
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"]
 } as const;
 
-const OFFICE_EXTENSIONS = [".doc", ".docx", ".xls", ".xlsx"];
+const OFFICE_EXTENSIONS = [".DOC", ".DOCX", ".XLS", ".XLSX"];
 
 export function FileDropZone({
   onFilesAdded,
@@ -55,10 +55,10 @@ export function FileDropZone({
         className={clsx("dropzone-compact", isDragActive && "active")}
       >
         <input {...getInputProps()} />
-        <Plus size={16} />
+        <Plus size={15} strokeWidth={2} />
         <span>
           {isDragActive
-            ? "松开即可加入待转换列表"
+            ? "松开即可加入待转换队列"
             : "继续拖入或点击添加 Word / Excel 文档"}
         </span>
         {rejectedNotice ? <span className="dropzone-error-inline">{rejectedNotice}</span> : null}
@@ -70,10 +70,10 @@ export function FileDropZone({
     <div {...getRootProps()} className={clsx("dropzone-gemini", isDragActive && "active")}>
       <input {...getInputProps()} />
       <div className="dropzone-icon-orb" aria-hidden="true">
-        <FileUp size={24} strokeWidth={1.8} />
+        <FileUp size={21} strokeWidth={1.75} />
       </div>
       <div className="dropzone-title">
-        {isDragActive ? "松开以添加文档" : title ?? "将 Word 或 Excel 文档拖入此处，或点击选择"}
+        {isDragActive ? "松开以载入文档队列" : title ?? "将 Word 或 Excel 文档拖入此处，或点击浏览选择"}
       </div>
       <div className="dropzone-pills" aria-label={hint ?? "支持的文档格式"}>
         {OFFICE_EXTENSIONS.map((ext) => (
@@ -81,7 +81,7 @@ export function FileDropZone({
             {ext}
           </span>
         ))}
-        <span className="format-pill subtle">→ PDF</span>
+        <span className="format-pill subtle">→ %PDF-1.7</span>
       </div>
       {rejectedNotice ? <div className="dropzone-error">{rejectedNotice}</div> : null}
     </div>

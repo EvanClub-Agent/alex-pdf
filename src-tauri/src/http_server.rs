@@ -11,19 +11,21 @@ use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 
+use crate::gateway::constant_time_token_eq;
 use crate::openapi::ApiDoc;
-use crate::settings;
 use utoipa::OpenApi;
 
 use crate::handlers::{
   cluster::{
-    get_cluster_status, probe_cluster_peer, run_cluster_self_check, update_cluster_config,
+    check_cluster_reachability, get_cluster_status, probe_cluster_peer, run_cluster_self_check,
+    update_cluster_config,
   },
   convert::convert_batch,
   convert::convert_batch_from_urls,
   convert::convert_from_url,
   convert::convert_single,
   diagnostics::get_diagnostics,
+  gateway::{generate_gateway_token, get_gateway_status, update_gateway_config},
   health::{check_wps, get_engine_version, health_check},
   preview::preview_pdf,
   result::get_result,
@@ -57,7 +59,11 @@ async fn serve_openapi_json() -> impl IntoResponse {
 
 /// 若 token 已在桌面设置中开启，则要求所有 /api/* 请求携带 `Authorization: Bearer <token>`。
 /// CORS 预检（OPTIONS）不带 Authorization 是合法的，直接放行。
-async fn auth_middleware(req: Request, next: Next) -> Response {
+async fn auth_middleware(
+  axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+  req: Request,
+  next: Next,
+) -> Response {
   let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
   if !matches!(host, Some("127.0.0.1:24568" | "localhost:24568"))
     || req.headers().get(header::ORIGIN).is_some_and(|origin| !trusted_origin(origin))
@@ -74,7 +80,7 @@ async fn auth_middleware(req: Request, next: Next) -> Response {
     return next.run(req).await;
   }
 
-  let Some(expected) = settings::read_api_token() else {
+  let Some(expected) = state.gateway.api_token() else {
     return next.run(req).await;
   };
 
@@ -85,7 +91,7 @@ async fn auth_middleware(req: Request, next: Next) -> Response {
     .and_then(|s| s.strip_prefix("Bearer "))
     .map(str::trim);
 
-  if provided != Some(expected.as_str()) {
+  if !provided.is_some_and(|cand| constant_time_token_eq(expected.as_bytes(), cand.as_bytes())) {
     return (
       StatusCode::UNAUTHORIZED,
       Json(serde_json::json!({
@@ -111,7 +117,11 @@ pub async fn run(state: Arc<AppState>) -> anyhow::Result<()> {
     .route("/api/cluster/status", get(get_cluster_status))
     .route("/api/cluster/config", axum::routing::put(update_cluster_config))
     .route("/api/cluster/self-check", post(run_cluster_self_check))
+    .route("/api/cluster/reachability", get(check_cluster_reachability))
     .route("/api/cluster/peers/probe", post(probe_cluster_peer))
+    .route("/api/gateway/status", get(get_gateway_status))
+    .route("/api/gateway/config", axum::routing::put(update_gateway_config))
+    .route("/api/gateway/token/generate", post(generate_gateway_token))
     .route("/api/engine-version", get(get_engine_version))
     .route("/api/convert", post(convert_single))
     .route("/api/convert-from-url", post(convert_from_url))
@@ -131,7 +141,11 @@ pub async fn run(state: Arc<AppState>) -> anyhow::Result<()> {
     .route("/api/tasks/:task_id/report.csv", get(get_task_report_csv))
     .route("/api/status/:task_id", get(get_status))
     .route("/api/cancel/:task_id", post(cancel_task))
-    .layer(middleware::from_fn(auth_middleware))
+    .layer(middleware::from_fn_with_state(
+      Arc::clone(&state),
+      auth_middleware,
+    ))
+    .layer(axum::Extension(crate::gateway::CallerScope::LocalControl))
     .layer(cors_layer())
     .layer(DefaultBodyLimit::max(MAX_BODY_SIZE))
     .with_state(state);

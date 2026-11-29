@@ -101,7 +101,7 @@ pub async fn get_diagnostics(State(state): State<Arc<AppState>>) -> Json<Diagnos
       free_bytes,
     },
     security: SecuritySection {
-      api_token_enabled: settings::read_api_token().is_some(),
+      api_token_enabled: state.gateway.api_token().is_some(),
     },
     conversion_timeout_secs: settings::read_conversion_timeout_secs(),
   })

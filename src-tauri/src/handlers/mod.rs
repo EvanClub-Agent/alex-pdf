@@ -1,6 +1,7 @@
 pub mod cluster;
 pub mod convert;
 pub mod diagnostics;
+pub mod gateway;
 pub mod health;
 pub mod preview;
 pub mod result;

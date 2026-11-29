@@ -2,24 +2,19 @@ import { useCallback, useMemo, useState } from "react";
 
 import type { FileItem } from "../types";
 
-function toKey(file: File): string {
-  return `${file.name}-${file.size}-${file.lastModified}`;
-}
-
 export function useFileUpload() {
   const [files, setFiles] = useState<FileItem[]>([]);
 
   const addFiles = useCallback((incoming: File[]) => {
     setFiles((prev) => {
-      const existing = new Set(prev.map((item) => toKey(item.file)));
+      const existing = new Set(prev.map((item) => item.file));
       const next = [...prev];
 
       for (const file of incoming) {
-        const key = toKey(file);
-        if (existing.has(key)) {
+        if (existing.has(file)) {
           continue;
         }
-        existing.add(key);
+        existing.add(file);
         next.push({
           id: crypto.randomUUID(),
           file,

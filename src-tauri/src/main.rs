@@ -37,6 +37,11 @@ fn main() {
       tauri::async_runtime::spawn(async move {
         cluster_state.start_background_services(true).await;
       });
+      let gateway_mgr = app_state.gateway.clone();
+      let gateway_state = app_state.clone();
+      tauri::async_runtime::spawn(async move {
+        gateway_mgr.start_background_services(gateway_state).await;
+      });
       let watcher_state = app_state.clone();
       tauri::async_runtime::spawn(async move {
         watcher::run(watcher_state).await;

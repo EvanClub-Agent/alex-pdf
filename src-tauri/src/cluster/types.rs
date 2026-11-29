@@ -55,6 +55,10 @@ pub struct ClusterConfig {
   pub cluster_secret: Option<String>,
   /// 手动配置的跨网段/禁广播环境种子节点（格式 `ip:port` 或 `ip`）。
   pub seed_peers: Vec<String>,
+  /// 免防火墙反向连接模式（主动连接网关长轮询领任务，0 本地入站端口）。
+  pub worker_pull_enabled: bool,
+  /// 反向连接目标网关地址（如 `http://192.168.1.10:24570`）。
+  pub worker_gateway_url: Option<String>,
 }
 
 impl Default for ClusterConfig {
@@ -69,6 +73,8 @@ impl Default for ClusterConfig {
       max_shared_queue: 2,
       cluster_secret: None,
       seed_peers: Vec::new(),
+      worker_pull_enabled: false,
+      worker_gateway_url: None,
     }
   }
 }
@@ -162,6 +168,10 @@ pub struct ClusterStatusResponse {
   pub max_shared_queue: u32,
   pub cluster_secret_configured: bool,
   pub seed_peers: Vec<String>,
+  pub worker_pull_enabled: bool,
+  pub worker_pull_active: bool,
+  pub worker_connected: bool,
+  pub worker_gateway_url: Option<String>,
   pub self_check: Option<CapabilitySelfCheckReport>,
   pub local_telemetry: NodeTelemetrySnapshot,
   pub peers: Vec<PeerNodeView>,

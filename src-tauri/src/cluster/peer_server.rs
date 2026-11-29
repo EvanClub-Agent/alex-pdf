@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::{
   body::Body,
-  extract::{DefaultBodyLimit, Multipart, Request, State},
+  extract::{ConnectInfo, DefaultBodyLimit, Multipart, Request, State},
   http::{header, HeaderMap, HeaderValue, StatusCode},
   middleware::{self, Next},
   response::{IntoResponse, Response},
@@ -28,6 +28,7 @@ use crate::wps_com::types::DocumentKind;
 use super::auth::{signed_json, Challenge};
 use axum::Extension;
 type PeerAuth = Extension<(Challenge, String)>;
+use super::reachability::{execute_callback_probe, VerifyInboundRequest};
 use super::types::{
   AdmitRequest, AdmitResponse, PeerDelegatedJob, HDR_DURATION_MS, HDR_ERROR_CODE, HDR_EXECUTED_BY,
   HDR_FILE_SIZE, HDR_HOP_BUDGET, HDR_LEASE_ID, HDR_NONCE, HDR_ORIGIN_NODE, HDR_SIGNATURE, HDR_TIMESTAMP,
@@ -41,6 +42,7 @@ pub fn build_peer_router(manager: Arc<ClusterManager>) -> Router {
     .route("/peer/v1/status", get(peer_status))
     .route("/peer/v1/admit", post(peer_admit))
     .route("/peer/v1/convert", post(peer_convert))
+    .route("/peer/v1/verify-inbound", post(peer_verify_inbound))
     .layer(middleware::from_fn_with_state(
       Arc::clone(&manager),
       peer_auth_and_loop_guard,
@@ -57,7 +59,11 @@ pub async fn run_peer_http_server(
   let local_addr = listener.local_addr().ok();
   info!("cluster peer server listening on {:?}", local_addr);
   let app = build_peer_router(manager);
-  let graceful = axum::serve(listener, app).with_graceful_shutdown(async move {
+  let graceful = axum::serve(
+    listener,
+    app.into_make_service_with_connect_info::<SocketAddr>(),
+  )
+  .with_graceful_shutdown(async move {
     while !*shutdown.borrow() {
       if shutdown.changed().await.is_err() {
         break;
@@ -177,6 +183,16 @@ async fn peer_status(State(manager): State<Arc<ClusterManager>>, auth: Option<Pe
     manager.local_telemetry_snapshot(),
     auth.as_ref().map(|e| &e.0),
   )
+}
+
+async fn peer_verify_inbound(
+  State(manager): State<Arc<ClusterManager>>,
+  ConnectInfo(caller_addr): ConnectInfo<SocketAddr>,
+  auth: Option<PeerAuth>,
+  Json(payload): Json<VerifyInboundRequest>,
+) -> Response {
+  let report = execute_callback_probe(&manager, caller_addr, &payload).await;
+  signed_json(StatusCode::OK, report, auth.as_ref().map(|e| &e.0))
 }
 
 async fn peer_admit(

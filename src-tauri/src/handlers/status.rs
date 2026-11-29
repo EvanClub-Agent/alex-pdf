@@ -4,11 +4,12 @@ use axum::{
   extract::{Path, Query, State},
   http::{header, StatusCode},
   response::IntoResponse,
-  Json,
+  Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use crate::gateway::CallerScope;
 use crate::state::{AppState, TaskStatusResponse};
 
 #[utoipa::path(
@@ -22,11 +23,12 @@ use crate::state::{AppState, TaskStatusResponse};
   )
 )]
 pub async fn get_status(
+  Extension(scope): Extension<CallerScope>,
   Path(task_id): Path<String>,
   State(state): State<Arc<AppState>>,
 ) -> Result<Json<TaskStatusResponse>, StatusCode> {
   let id = uuid::Uuid::parse_str(&task_id).map_err(|_| StatusCode::BAD_REQUEST)?;
-  match state.resolve_task(id).await {
+  match state.resolve_task(id, scope).await {
     Some(status) => Ok(Json(status)),
     None => Err(StatusCode::NOT_FOUND),
   }
@@ -97,12 +99,13 @@ pub struct QueueResponse {
   )
 )]
 pub async fn get_task_report_csv(
+  Extension(scope): Extension<CallerScope>,
   Path(task_id): Path<String>,
   State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, StatusCode> {
   let id = uuid::Uuid::parse_str(&task_id).map_err(|_| StatusCode::BAD_REQUEST)?;
   let task = state
-    .resolve_task(id)
+    .resolve_task(id, scope)
     .await
     .ok_or(StatusCode::NOT_FOUND)?;
 
@@ -150,8 +153,11 @@ fn csv_escape(s: &str) -> String {
   tag = "tasks",
   responses((status = 200, description = "任务队列概览", body = QueueResponse))
 )]
-pub async fn get_queue(State(state): State<Arc<AppState>>) -> Json<QueueResponse> {
-  let history_counts = state.history.status_counts().await;
+pub async fn get_queue(
+  Extension(scope): Extension<CallerScope>,
+  State(state): State<Arc<AppState>>,
+) -> Json<QueueResponse> {
+  let history_counts = state.history.status_counts(scope).await;
   let mut counts = QueueCounts {
     pending: 0,
     processing: 0,
@@ -161,6 +167,9 @@ pub async fn get_queue(State(state): State<Arc<AppState>>) -> Json<QueueResponse
   };
   let mut active: Vec<TaskStatusResponse> = Vec::new();
   for entry in state.tasks.iter() {
+    if !scope.permits(entry.source) {
+      continue;
+    }
     match entry.status {
       crate::state::TaskState::Pending => {
         counts.pending += 1;
@@ -194,22 +203,16 @@ pub async fn get_queue(State(state): State<Arc<AppState>>) -> Json<QueueResponse
   )
 )]
 pub async fn cancel_task(
+  Extension(scope): Extension<CallerScope>,
   Path(task_id): Path<String>,
   State(state): State<Arc<AppState>>,
 ) -> Result<Json<CancelTaskResponse>, StatusCode> {
   let id = uuid::Uuid::parse_str(&task_id).map_err(|_| StatusCode::BAD_REQUEST)?;
-  if state.get_task_response(id).is_none() {
-    if state.history.get(id).await.is_some() {
-      return Ok(Json(CancelTaskResponse {
-        success: true,
-        task_id,
-        cancelled: false,
-        message: "任务已结束，仅记录取消标记".to_string(),
-      }));
-    }
-    return Err(StatusCode::NOT_FOUND);
-  }
-  let switched = state.request_cancel(id);
+  let switched = match state.request_cancel(id, scope) {
+    Some(switched) => switched,
+    None if state.history.get(id, scope).await.is_some() => false,
+    None => return Err(StatusCode::NOT_FOUND),
+  };
   Ok(Json(CancelTaskResponse {
     success: true,
     task_id,
@@ -255,24 +258,24 @@ mod tests {
         error: None,
         error_code: None,
         started_at: "2026-01-01T00:00:00+08:00".to_string(),
-      })
+      }, CallerScope::LocalControl)
       .await.unwrap();
 
     let state = Arc::new(AppState::with_history(store));
-    let pending_id = state.create_task(1);
+    let pending_id = state.create_task(1, CallerScope::LocalControl);
 
-    let Json(found) = get_status(Path(historic_id.to_string()), State(state.clone()))
+    let Json(found) = get_status(Extension(CallerScope::LocalControl), Path(historic_id.to_string()), State(state.clone()))
       .await
       .expect("historic status");
     assert_eq!(found.task_id, historic_id.to_string());
 
-    let csv_resp = get_task_report_csv(Path(historic_id.to_string()), State(state.clone()))
+    let csv_resp = get_task_report_csv(Extension(CallerScope::LocalControl), Path(historic_id.to_string()), State(state.clone()))
       .await
       .expect("historic csv")
       .into_response();
     assert_eq!(csv_resp.status(), StatusCode::OK);
 
-    let Json(queue) = get_queue(State(state.clone())).await;
+    let Json(queue) = get_queue(Extension(CallerScope::LocalControl), State(state.clone())).await;
     assert_eq!(queue.counts.pending, 1);
     assert_eq!(queue.counts.completed, 1);
     assert_eq!(queue.active.len(), 1);

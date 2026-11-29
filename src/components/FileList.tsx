@@ -7,6 +7,7 @@ const statusLabel: Record<FileItem["status"], string> = {
   ready: "待转换",
   processing: "转换中",
   success: "已完成",
+  skipped: "已跳过",
   failed: "失败"
 };
 

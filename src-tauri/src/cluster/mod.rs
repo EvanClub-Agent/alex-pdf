@@ -4,8 +4,11 @@ pub mod auth;
 pub mod discovery;
 pub mod metrics;
 pub mod peer_server;
+pub mod reachability;
 pub mod router;
 pub mod types;
+pub mod worker_client;
+pub mod worker_hub;
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -181,6 +184,12 @@ struct SharingRuntimeHandle {
   bound_port: u16,
 }
 
+struct DiscoveryRuntime {
+  port: u16,
+  stop: watch::Sender<bool>,
+  task: tokio::task::JoinHandle<()>,
+}
+
 pub struct ClusterManager {
   config: RwLock<ClusterConfig>,
   self_check: RwLock<Option<CapabilitySelfCheckReport>>,
@@ -193,6 +202,12 @@ pub struct ClusterManager {
   permit_pool: Arc<Semaphore>,
   http_client: reqwest::Client,
   sharing_runtime: tokio::sync::Mutex<Option<SharingRuntimeHandle>>,
+  udp_enabled: AtomicBool,
+  udp_runtime: tokio::sync::Mutex<Option<DiscoveryRuntime>>,
+  worker_hub: worker_hub::WorkerHub,
+  worker_pull_active: AtomicBool,
+  worker_connected: AtomicBool,
+  worker_runtime: tokio::sync::Mutex<Option<watch::Sender<bool>>>,
   bind_host: String,
   liveness_interval_ms: AtomicU64,
   liveness_timeout_ms: AtomicU64,
@@ -239,6 +254,12 @@ impl ClusterManager {
       permit_pool,
       http_client,
       sharing_runtime: tokio::sync::Mutex::new(None),
+      udp_enabled: AtomicBool::new(false),
+      udp_runtime: tokio::sync::Mutex::new(None),
+      worker_hub: worker_hub::WorkerHub::default(),
+      worker_pull_active: AtomicBool::new(false),
+      worker_connected: AtomicBool::new(false),
+      worker_runtime: tokio::sync::Mutex::new(None),
       bind_host: bind_host.to_string(),
       liveness_interval_ms: AtomicU64::new(DEFAULT_LIVENESS_INTERVAL_MS),
       liveness_timeout_ms: AtomicU64::new(DEFAULT_LIVENESS_TIMEOUT_MS),
@@ -268,21 +289,40 @@ impl ClusterManager {
     Duration::from_millis(self.stream_chunk_timeout_ms.load(Ordering::Acquire))
   }
 
+  pub(crate) fn liveness_interval(&self) -> Duration {
+    Duration::from_millis(self.liveness_interval_ms.load(Ordering::Acquire))
+  }
+
+  pub(crate) fn liveness_timeout(&self) -> Duration {
+    Duration::from_millis(self.liveness_timeout_ms.load(Ordering::Acquire))
+  }
+
+  pub fn worker_hub(&self) -> &worker_hub::WorkerHub {
+    &self.worker_hub
+  }
+
+  pub fn max_shared_queue(&self) -> u32 {
+    self.config.read().max_shared_queue
+  }
+
+  pub fn is_worker_pull_active(&self) -> bool {
+    self.worker_pull_active.load(Ordering::Acquire)
+  }
+
+  pub(crate) fn set_worker_connected(&self, connected: bool) {
+    self.worker_connected.store(connected, Ordering::Release);
+  }
+
+  pub(crate) fn touch_peer_liveness(&self, node_id: &str) {
+    if let Some(entry) = self.peers.get(node_id) {
+      *entry.last_seen.write() = Instant::now();
+    }
+  }
+
   /// 应用启动后初始化后台发现轮询；若配置开启了 `share_compute_enabled`，则先跑自检再启动广播。
   pub async fn start_background_services(self: &Arc<Self>, enable_udp: bool) {
-    let (_tx, rx) = watch::channel(false);
-    // 保持 sender 存活于独立生命周期直到进程退出
-    std::mem::forget(_tx);
-    discovery::spawn_gossip_poller(Arc::clone(self), rx.clone());
-
-    if enable_udp {
-      // 被动监听局域网信标（作为调用端发现其他已共享设备）
-      let mgr = Arc::clone(self);
-      let port = self.peer_port();
-      tokio::spawn(async move {
-        discovery::run_udp_discovery(mgr, port, rx).await;
-      });
-    }
+    discovery::spawn_gossip_poller(Arc::clone(self));
+    self.udp_enabled.store(enable_udp, Ordering::Release);
 
     let wants_share = self.config.read().share_compute_enabled;
     if wants_share {
@@ -290,6 +330,34 @@ impl ClusterManager {
         warn!("startup cluster self-check rejected sharing: {}", err);
         self.config.write().share_compute_enabled = false;
       }
+    }
+
+    let wants_worker = self.config.read().worker_pull_enabled;
+    if wants_worker {
+      if let Err(err) = self.activate_worker_pull().await {
+        warn!("startup outbound worker pull activation skipped: {}", err);
+        self.config.write().worker_pull_enabled = false;
+      }
+    }
+    self.sync_udp_discovery().await;
+  }
+
+  async fn sync_udp_discovery(self: &Arc<Self>) {
+    let mut runtime = self.udp_runtime.lock().await;
+    let enabled = self.udp_enabled.load(Ordering::Acquire)
+      && (self.is_sharing_active() || !self.is_worker_pull_active());
+    let port = self.peer_port();
+    if enabled && runtime.as_ref().is_some_and(|r| r.port == port && !r.task.is_finished()) {
+      return;
+    }
+    if let Some(old) = runtime.take() {
+      let _ = old.stop.send(true);
+      let _ = old.task.await;
+    }
+    if enabled {
+      let (stop, rx) = watch::channel(false);
+      let task = tokio::spawn(discovery::run_udp_discovery(Arc::clone(self), port, rx));
+      *runtime = Some(DiscoveryRuntime { port, stop, task });
     }
   }
 
@@ -341,13 +409,7 @@ impl ClusterManager {
       peer_server::run_peer_http_server(listener, mgr_http, rx_http).await;
     });
 
-    if spawn_udp_sender {
-      let mgr_udp = Arc::clone(self);
-      let rx_udp = shutdown_rx.clone();
-      tokio::spawn(async move {
-        discovery::run_udp_discovery(mgr_udp, actual_port, rx_udp).await;
-      });
-    }
+    if spawn_udp_sender { self.udp_enabled.store(true, Ordering::Release); }
 
     self.sharing_active.store(true, Ordering::Release);
     self.config.write().share_compute_enabled = true;
@@ -355,6 +417,7 @@ impl ClusterManager {
       shutdown_tx,
       bound_port: actual_port,
     });
+    self.sync_udp_discovery().await;
     info!(
       "cluster compute sharing activated on port {} (word={}, excel={})",
       actual_port, report.word.available, report.excel.available
@@ -362,15 +425,17 @@ impl ClusterManager {
     Ok(report)
   }
 
-  pub async fn deactivate_sharing(&self) {
+  pub async fn deactivate_sharing(self: &Arc<Self>) {
+    let mut runtime = self.sharing_runtime.lock().await;
     let was_active = self.sharing_active.swap(false, Ordering::AcqRel);
     self.config.write().share_compute_enabled = false;
     if was_active {
       discovery::send_goodbye_beacon_sync(self);
     }
-    if let Some(handle) = self.sharing_runtime.lock().await.take() {
+    if let Some(handle) = runtime.take() {
       let _ = handle.shutdown_tx.send(true);
     }
+    self.sync_udp_discovery().await;
   }
 
   /// 进程退出或操作系统关机前同步广播告别信标，让局域网同伴瞬间摘除本机。
@@ -378,6 +443,107 @@ impl ClusterManager {
     if self.sharing_active.swap(false, Ordering::AcqRel) {
       discovery::send_goodbye_beacon_sync(self);
     }
+    self.worker_pull_active.store(false, Ordering::Release);
+    self.worker_connected.store(false, Ordering::Release);
+  }
+
+  /// 开启零入站端口反向连接网关模式（强制先过真实 PDF 导出自检 + 网关双向握手）。
+  pub async fn activate_worker_pull(self: &Arc<Self>) -> Result<CapabilitySelfCheckReport, String> {
+    let secret = self.worker_secret()?;
+    let raw_gw = self
+      .config
+      .read()
+      .worker_gateway_url
+      .clone()
+      .unwrap_or_default();
+    let Some(gateway_url) = worker_client::normalize_gateway_url(&raw_gw) else {
+      self.deactivate_worker_pull().await;
+      return Err("请先填写有效的网关节点地址（例如 192.168.1.10:24570）".to_string());
+    };
+
+    let report = self.run_self_check().await;
+    if !report.passed {
+      self.deactivate_worker_pull().await;
+      let word_err = report.word.error.as_deref().unwrap_or("不可用");
+      let excel_err = report.excel.error.as_deref().unwrap_or("不可用");
+      return Err(format!(
+        "本机转换能力自检未通过，无法开启反向节点共享（Word: {}；Excel: {}）",
+        word_err, excel_err
+      ));
+    }
+
+    worker_client::probe_gateway_handshake(self, &gateway_url, &secret).await?;
+
+    let mut guard = self.worker_runtime.lock().await;
+    {
+      let mut cfg = self.config.write();
+      if cfg.cluster_secret.as_ref() != Some(&secret) {
+        return Err("集群口令已更改，请重新连接网关".to_string());
+      }
+      cfg.worker_gateway_url = Some(gateway_url.clone());
+      cfg.worker_pull_enabled = true;
+    }
+    if let Some(old_stop) = guard.take() {
+      let _ = old_stop.send(true);
+    }
+
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let mgr_loop = Arc::clone(self);
+    tokio::spawn(async move {
+      worker_client::run_outbound_worker_loop(mgr_loop, gateway_url, stop_rx).await;
+    });
+
+    self.worker_pull_active.store(true, Ordering::Release);
+    self.worker_connected.store(true, Ordering::Release);
+    *guard = Some(stop_tx);
+    self.sync_udp_discovery().await;
+    Ok(report)
+  }
+
+  pub async fn deactivate_worker_pull(self: &Arc<Self>) {
+    let mut runtime = self.worker_runtime.lock().await;
+    self.worker_pull_active.store(false, Ordering::Release);
+    self.worker_connected.store(false, Ordering::Release);
+    self.config.write().worker_pull_enabled = false;
+    if let Some(stop_tx) = runtime.take() {
+      let _ = stop_tx.send(true);
+    }
+    self.sync_udp_discovery().await;
+  }
+
+  pub async fn update_worker_pull_config(
+    self: &Arc<Self>,
+    enabled: Option<bool>,
+    gateway_url: Option<String>,
+  ) -> Result<(), String> {
+    let mut url_changed = false;
+    if let Some(raw) = gateway_url {
+      let trimmed = raw.trim();
+      let normalized = if trimmed.is_empty() {
+        None
+      } else {
+        Some(
+          worker_client::normalize_gateway_url(trimmed)
+            .ok_or_else(|| format!("无效的网关地址: {}", trimmed))?,
+        )
+      };
+      let mut cfg = self.config.write();
+      if cfg.worker_gateway_url != normalized {
+        cfg.worker_gateway_url = normalized;
+        url_changed = true;
+      }
+    }
+
+    let target_enabled = enabled.unwrap_or_else(|| self.config.read().worker_pull_enabled);
+    if target_enabled {
+      if url_changed && self.is_worker_pull_active() {
+        self.deactivate_worker_pull().await;
+      }
+      self.activate_worker_pull().await?;
+    } else if enabled == Some(false) {
+      self.deactivate_worker_pull().await;
+    }
+    Ok(())
   }
 
   /// 更新集群配置并按需热启停算力广播服务。
@@ -392,6 +558,7 @@ impl ClusterManager {
     seed_peers: Option<Vec<String>>,
     spawn_udp_sender: bool,
   ) -> Result<ClusterStatusResponse, String> {
+    let mut stop_worker = false;
     {
       let mut cfg = self.config.write();
       if let Some(name) = node_name {
@@ -413,6 +580,7 @@ impl ClusterManager {
         cfg.cluster_secret = secret_opt
           .map(|s| s.trim().to_string())
           .filter(|s| !s.is_empty());
+        stop_worker = cfg.cluster_secret.is_none() && cfg.worker_pull_enabled;
       }
       if let Some(seeds) = seed_peers {
         let port = cfg.peer_port;
@@ -421,6 +589,10 @@ impl ClusterManager {
           .filter_map(|s| normalize_peer_address(&s, port))
           .collect();
       }
+    }
+
+    if stop_worker {
+      self.deactivate_worker_pull().await;
     }
 
     if let Some(enable_share) = share_compute_enabled {
@@ -458,6 +630,10 @@ impl ClusterManager {
 
   pub fn cluster_secret(&self) -> Option<String> {
     self.config.read().cluster_secret.clone()
+  }
+
+  pub(crate) fn worker_secret(&self) -> Result<String, &'static str> {
+    self.cluster_secret().ok_or("反向连接需要在网关和员工电脑上设置相同的集群口令")
   }
 
   pub fn seed_peers(&self) -> Vec<String> {
@@ -529,12 +705,23 @@ impl ClusterManager {
     queue: metrics::QueueGuard,
   ) -> Result<ConversionResult, ConversionError> {
     self
+      .execute_peer_delegated_job_with_cancel(job, queue, None)
+      .await
+  }
+
+  pub(crate) async fn execute_peer_delegated_job_with_cancel(
+    &self,
+    job: PeerDelegatedJob,
+    queue: metrics::QueueGuard,
+    cancel: Option<Arc<AtomicBool>>,
+  ) -> Result<ConversionResult, ConversionError> {
+    self
       .execute_local_conversion(
         job.kind,
         job.engine,
         &job.input_path,
         &job.output_path,
-        None,
+        cancel,
         true,
         queue,
       )
@@ -822,6 +1009,7 @@ impl ClusterManager {
       .iter()
       .filter(|item| now.duration_since(*item.value().last_seen.read()) <= stale_limit)
       .map(|item| item.value().address.read().clone())
+      .filter(|addr| !addr.starts_with(worker_hub::PULL_ADDR_PREFIX))
       .take(16)
       .collect()
   }
@@ -908,9 +1096,53 @@ impl ClusterManager {
         .as_ref()
         .is_some_and(|s| !s.trim().is_empty()),
       seed_peers: cfg.seed_peers,
+      worker_pull_enabled: cfg.worker_pull_enabled,
+      worker_pull_active: self.is_worker_pull_active(),
+      worker_connected: self.worker_connected.load(Ordering::Acquire),
+      worker_gateway_url: cfg.worker_gateway_url,
       self_check: self.self_check.read().clone(),
       local_telemetry: self.local_telemetry_snapshot(),
       peers: self.peer_views(),
     }
+  }
+}
+
+#[cfg(test)]
+mod discovery_mode_tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn reverse_only_mode_releases_the_udp_discovery_port() {
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let manager = ClusterManager::new(
+      ClusterConfig { peer_port: port, ..Default::default() },
+      Arc::new(Semaphore::new(1)),
+    );
+    manager.udp_enabled.store(true, Ordering::Release);
+    manager.sync_udp_discovery().await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+      loop {
+        if std::net::UdpSocket::bind(("0.0.0.0", port)).is_err() { break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+      }
+    }).await.expect("passive discovery should bind the configured UDP port");
+
+    manager.worker_pull_active.store(true, Ordering::Release);
+    manager.sync_udp_discovery().await;
+    assert!(manager.udp_runtime.lock().await.is_none());
+    // Allow the I/O driver to process socket deregistration on macOS.
+    tokio::time::timeout(Duration::from_secs(2), async {
+      loop {
+        match std::net::UdpSocket::bind(("0.0.0.0", port)) {
+          Ok(_) => break,
+          Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+          }
+          Err(err) => panic!("could not verify released UDP port: {err}"),
+        }
+      }
+    }).await.expect("reverse-only worker must release its UDP listener");
   }
 }

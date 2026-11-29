@@ -6,6 +6,7 @@ use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::cluster::reachability::{diagnose_inbound_reachability, ReachabilityDiagnosticReport};
 use crate::cluster::types::{ClusterStatusResponse, PeerNodeView};
 use crate::settings;
 use crate::state::AppState;
@@ -23,6 +24,8 @@ pub struct UpdateClusterConfigRequest {
   /// 传空字符串 `""` 表示清空口令（切回开放互通）；省略字段则保持原口令不变。
   pub cluster_secret: Option<String>,
   pub seed_peers: Option<Vec<String>>,
+  pub worker_pull_enabled: Option<bool>,
+  pub worker_gateway_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -71,6 +74,9 @@ pub async fn update_cluster_config(
     }
   });
 
+  let worker_pull_enabled = payload.worker_pull_enabled;
+  let worker_gateway_url = payload.worker_gateway_url;
+
   match state
     .cluster
     .update_config(
@@ -85,9 +91,26 @@ pub async fn update_cluster_config(
     )
     .await
   {
-    Ok(status) => {
+    Ok(_) => {
+      if worker_pull_enabled.is_some() || worker_gateway_url.is_some() {
+        if let Err(message) = state
+          .cluster
+          .update_worker_pull_config(worker_pull_enabled, worker_gateway_url)
+          .await
+        {
+          persist_cluster_config(&state);
+          return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+              success: false,
+              message,
+            }),
+          )
+            .into_response();
+        }
+      }
       persist_cluster_config(&state);
-      (StatusCode::OK, Json(status)).into_response()
+      (StatusCode::OK, Json(state.cluster.status_response())).into_response()
     }
     Err(message) => {
       persist_cluster_config(&state);
@@ -113,6 +136,24 @@ pub async fn run_cluster_self_check(
   State(state): State<Arc<AppState>>,
 ) -> Json<CapabilitySelfCheckReport> {
   Json(state.cluster.run_self_check().await)
+}
+
+#[utoipa::path(
+  get,
+  path = "/api/cluster/reachability",
+  tag = "cluster",
+  responses((status = 200, description = "本机入站网络可达性与防火墙诊断报告", body = ReachabilityDiagnosticReport))
+)]
+pub async fn check_cluster_reachability(
+  State(state): State<Arc<AppState>>,
+) -> Json<ReachabilityDiagnosticReport> {
+  let report = diagnose_inbound_reachability(
+    &state.cluster,
+    state.gateway.is_active(),
+    state.gateway.port(),
+  )
+  .await;
+  Json(report)
 }
 
 #[utoipa::path(
@@ -163,9 +204,7 @@ pub async fn probe_cluster_peer(
 }
 
 fn persist_cluster_config(state: &AppState) {
-  let mut desktop = settings::read_desktop_settings();
-  desktop.cluster = state.cluster.current_config();
-  if let Err(err) = settings::write_desktop_settings(&desktop) {
+  if let Err(err) = settings::modify_desktop_settings(|desktop| desktop.cluster = state.cluster.current_config()) {
     tracing::warn!("failed to persist cluster settings: {}", err);
   }
 }
