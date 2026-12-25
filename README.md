@@ -319,4 +319,4 @@ update-server/      可选自托管客户端更新分发服务
 
 ## 许可证
 
-Copyright (c) 2026 量子跃动。AlexPDF 源码基于 [MIT 许可证](LICENSE) 开源分发。WPS Office 与 Microsoft Office 由用户自行安装并遵循各自软件许可条款。
+Copyright (c) 2026。AlexPDF 源码基于 [MIT 许可证](LICENSE) 开源分发。WPS Office 与 Microsoft Office 由用户自行安装并遵循各自软件许可条款。
